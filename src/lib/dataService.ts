@@ -106,7 +106,11 @@ export const dataService = {
     importParticipants: async (csvData: any[]) => {
         if (isSupabaseConfigured) {
             // clear existing or upsert
-            await supabase.from('participants').upsert(csvData);
+            const { error } = await supabase.from('participants').upsert(csvData);
+            if (error) {
+                console.error("Supabase Error importing participants:", error);
+                alert("❌ เกิดข้อผิดพลาดตอนบันทึกรายชื่อลงฐานข้อมูล: " + error.message);
+            }
         } else {
             mockParticipants = csvData.map(c => ({
                 id: c.id,

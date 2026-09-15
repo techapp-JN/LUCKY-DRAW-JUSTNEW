@@ -37,6 +37,8 @@ export default function AdminDashboard() {
         if (file) {
             Papa.parse(file, {
                 header: true,
+                skipEmptyLines: true,
+                transformHeader: (header) => header.toLowerCase().trim(),
                 complete: async (results) => {
                     const data = results.data
                         .filter((row: any) => row.id && row.name)
@@ -46,15 +48,22 @@ export default function AdminDashboard() {
                             department: row.department || '',
                         }));
                     if (data.length > 0) {
-                        await dataService.importParticipants(data);
-                        alert(`Imported ${data.length} participants!`);
-                        loadData();
+                        try {
+                            alert("กำลังส่งรายชื่อขึ้นระบบ...");
+                            await dataService.importParticipants(data);
+                            alert(`✅ นำเข้ารายชื่อสำเร็จ ${data.length} คน!`);
+                            await loadData();
+                        } catch (err: any) {
+                            alert("Crash! " + err?.message);
+                        }
                     } else {
-                        alert('No valid data found or missing ID/Name headers');
+                        alert('⚠️ ไม่พบข้อมูลที่ถูกต้อง หรือลืมใส่หัวตาราง id, name');
                     }
                 }
             });
         }
+        // Reset file input so they can upload the exact same file again if they want
+        e.target.value = '';
     };
 
     const startDrawSequence = async () => {
