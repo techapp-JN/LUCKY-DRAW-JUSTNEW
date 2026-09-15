@@ -221,6 +221,21 @@ export default function AdminDashboard() {
                     <div className="flex justify-between items-center mb-6">
                         <h2 className="text-xl font-bold text-slate-800">Manage Participants</h2>
                         <div className="flex gap-4">
+                            <button
+                                onClick={() => {
+                                    const csvContent = "data:text/csv;charset=utf-8,\uFEFFid,name,department\n001,John Doe,IT\n002,Jane Smith,HR";
+                                    const encodedUri = encodeURI(csvContent);
+                                    const link = document.createElement("a");
+                                    link.setAttribute("href", encodedUri);
+                                    link.setAttribute("download", "participants_template.csv");
+                                    document.body.appendChild(link);
+                                    link.click();
+                                    link.remove();
+                                }}
+                                className="bg-slate-100 text-slate-600 hover:bg-slate-200 font-semibold px-4 py-2 rounded-lg flex items-center gap-2 text-sm transition-colors border border-slate-200"
+                            >
+                                <ArrowRightCircle size={16} className="rotate-90" /> Template
+                            </button>
                             <label className="cursor-pointer bg-primary/10 text-primary hover:bg-primary/20 font-semibold px-4 py-2 rounded-lg flex items-center gap-2 text-sm transition-colors border border-primary/20">
                                 <ArrowRightCircle size={16} /> Upload CSV
                                 <input type="file" accept=".csv" className="hidden" onChange={handleFileUpload} />
