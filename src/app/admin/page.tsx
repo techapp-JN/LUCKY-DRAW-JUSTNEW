@@ -324,11 +324,21 @@ export default function AdminDashboard() {
                                 value={newPrize.total_amount} onChange={e => setNewPrize({ ...newPrize, total_amount: parseInt(e.target.value) || 1 })} />
                         </div>
                         <button
-                            onClick={async () => {
-                                if (newPrize.name) {
+                            onClick={async (e) => {
+                                e.preventDefault();
+                                if (!newPrize.name) {
+                                    alert("Prize Name is required!");
+                                    return;
+                                }
+                                try {
+                                    alert("1. กำลังส่งข้อมูลขึ้น Database...");
                                     await dataService.addPrize(newPrize);
+
+                                    alert("2. แก้ไข Database เสร็จสิ้น กำลังรีเฟรชหน้าจอ...");
                                     setNewPrize({ name: '', description: '', total_amount: 1 });
-                                    loadData();
+                                    await loadData();
+                                } catch (err: any) {
+                                    alert("❌ เกิดข้อผิดพลาดร้ายแรง (Crash) ระหว่างเพิ่มข้อมูล: " + err?.message);
                                 }
                             }}
                             className="bg-primary hover:bg-primary/90 text-white font-bold py-2 px-4 rounded-lg flex items-center gap-2 border border-primary"

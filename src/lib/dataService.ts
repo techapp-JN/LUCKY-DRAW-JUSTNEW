@@ -132,6 +132,7 @@ export const dataService = {
     // Prize Management
     addPrize: async (prize: Omit<Prize, 'id' | 'drawn_amount' | 'status' | 'draw_order'>) => {
         if (isSupabaseConfigured) {
+            alert("DB Configured. Executing Supabase Insert...");
             const { error } = await supabase.from('prizes').insert([{
                 name: prize.name,
                 description: prize.description || '',
