@@ -45,7 +45,7 @@ let mockPrizes: Prize[] = [
 
 let mockDrawLogs: DrawLog[] = [];
 
-const isSupabaseConfigured = process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_URL !== 'https://mock.supabase.co';
+const isSupabaseConfigured = process.env.NEXT_PUBLIC_LUCKYDRAW_SUPABASE_URL && process.env.NEXT_PUBLIC_LUCKYDRAW_SUPABASE_URL !== 'https://mock.supabase.co';
 
 export const dataService = {
     getParticipants: async (): Promise<Participant[]> => {
