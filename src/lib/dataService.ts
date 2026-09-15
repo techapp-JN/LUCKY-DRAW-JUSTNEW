@@ -132,12 +132,18 @@ export const dataService = {
     // Prize Management
     addPrize: async (prize: Omit<Prize, 'id' | 'drawn_amount' | 'status' | 'draw_order'>) => {
         if (isSupabaseConfigured) {
-            await supabase.from('prizes').insert([{
-                ...prize,
+            const { error } = await supabase.from('prizes').insert([{
+                name: prize.name,
+                description: prize.description || '',
+                total_amount: prize.total_amount,
                 drawn_amount: 0,
                 status: 'Ready',
                 draw_order: 99
             }]);
+            if (error) {
+                console.error("Supabase Error adding prize:", error);
+                alert("Failed to add prize! Error: " + error.message);
+            }
         } else {
             mockPrizes.push({
                 id: Math.random().toString(36).substring(7),
@@ -151,10 +157,15 @@ export const dataService = {
 
     updatePrizeAmount: async (id: string, newTotal: number) => {
         if (isSupabaseConfigured) {
-            const { data } = await supabase.from('prizes').select('drawn_amount').eq('id', id).single();
+            const { data, error: selectErr } = await supabase.from('prizes').select('drawn_amount').eq('id', id).single();
+            if (selectErr) {
+                console.error("Select error:", selectErr);
+                return;
+            }
             if (data) {
                 const newStatus = (data.drawn_amount >= newTotal && newTotal > 0) ? 'Completed' : 'Ready';
-                await supabase.from('prizes').update({ total_amount: newTotal, status: newStatus }).eq('id', id);
+                const { error: upErr } = await supabase.from('prizes').update({ total_amount: newTotal, status: newStatus }).eq('id', id);
+                if (upErr) alert("Error updating: " + upErr.message);
             }
         } else {
             const p = mockPrizes.find(x => x.id === id);
