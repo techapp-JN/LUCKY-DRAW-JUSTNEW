@@ -264,6 +264,21 @@ export default function AdminDashboard() {
                             >
                                 <Trash2 size={16} /> Reset Event
                             </button>
+                            <button
+                                onClick={async () => {
+                                    if (confirm("DANGER: This will delete ALL participants from the system. Type YES to confirm.")) {
+                                        const val = prompt('Type YES:');
+                                        if (val === 'YES') {
+                                            await dataService.clearAllParticipants();
+                                            loadData();
+                                            alert("All Participants deleted successfully.");
+                                        }
+                                    }
+                                }}
+                                className="bg-danger/10 text-danger border border-danger/20 hover:bg-danger/20 font-semibold px-4 py-2 rounded-lg flex items-center gap-2 text-sm transition-colors"
+                            >
+                                <Trash2 size={16} /> Clear All
+                            </button>
                         </div>
                     </div>
 

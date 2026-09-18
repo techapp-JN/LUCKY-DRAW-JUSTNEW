@@ -133,6 +133,16 @@ export const dataService = {
         }
     },
 
+    clearAllParticipants: async () => {
+        if (isSupabaseConfigured) {
+            await supabase.from('participants').delete().neq('id', 'mock');
+            await supabase.from('draw_logs').delete().neq('id', 'mock'); // Also clear draw logs as participants are gone
+        } else {
+            mockParticipants = [];
+            mockDrawLogs = [];
+        }
+    },
+
     // Prize Management
     addPrize: async (prize: Omit<Prize, 'id' | 'drawn_amount' | 'status' | 'draw_order'>) => {
         if (isSupabaseConfigured) {
