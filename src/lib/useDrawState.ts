@@ -1,87 +1,175 @@
 'use client';
-import { useState, useEffect, useRef } from 'react';
-import { supabase } from './supabase';
+
+import { useEffect, useRef, useCallback, useSyncExternalStore } from 'react';
+import type { RealtimeChannel } from '@supabase/supabase-js';
+import { supabase, isSupabaseConfigured } from './supabase';
+import type { DrawMode, RoundType } from './dataService';
+
+export type WinnerSnapshot = {
+    id: string;
+    name: string;
+    department?: string;
+};
 
 export type DrawState = {
     phase: 'READY' | 'COUNTDOWN' | 'SHUFFLE' | 'SUSPENSE' | 'WINNER';
+    drawMode: DrawMode;
+    roundType: RoundType;
+    roundNumber: number;
+    drawCount: number;
     currentPrizeId: string | null;
-    winnerId: string | null;
+    prizeName: string | null;
+    prizeDescription: string | null;
+    winners: WinnerSnapshot[];
+    shufflePool: string[];
     countdownValue: number;
 };
 
-const DEFAULT_STATE: DrawState = {
+export const DEFAULT_DRAW_STATE: DrawState = {
     phase: 'READY',
+    drawMode: 'COUNT',
+    roundType: 'NORMAL',
+    roundNumber: 1,
+    drawCount: 10,
     currentPrizeId: null,
-    winnerId: null,
-    countdownValue: 3
+    prizeName: null,
+    prizeDescription: null,
+    winners: [],
+    shufflePool: [],
+    countdownValue: 3,
 };
 
-const isSupabaseConfigured = process.env.NEXT_PUBLIC_LUCKYDRAW_SUPABASE_URL && process.env.NEXT_PUBLIC_LUCKYDRAW_SUPABASE_URL !== 'https://mock.supabase.co';
+const DRAW_STATE_STORAGE_KEY = 'luckydraw_state_v2';
+
+let currentState: DrawState = DEFAULT_DRAW_STATE;
+let initializedFromStorage = false;
+const listeners = new Set<() => void>();
+
+function notifyListeners(): void {
+    for (const listener of listeners) {
+        listener();
+    }
+}
+
+function normalizeDrawState(raw: unknown): DrawState {
+    if (!raw || typeof raw !== 'object') {
+        return DEFAULT_DRAW_STATE;
+    }
+    const obj = raw as Partial<DrawState>;
+    const validPhases: DrawState['phase'][] = ['READY', 'COUNTDOWN', 'SHUFFLE', 'SUSPENSE', 'WINNER'];
+    const phase = obj.phase && validPhases.includes(obj.phase) ? obj.phase : 'READY';
+    const drawMode: DrawMode = obj.drawMode === 'PRIZE' ? 'PRIZE' : 'COUNT';
+    const roundType: RoundType = obj.roundType === 'SPECIAL' ? 'SPECIAL' : 'NORMAL';
+    const roundNumber = typeof obj.roundNumber === 'number' && obj.roundNumber >= 1 ? obj.roundNumber : 1;
+    const drawCount = typeof obj.drawCount === 'number' && obj.drawCount >= 1 ? obj.drawCount : 1;
+    const countdownValue = typeof obj.countdownValue === 'number' ? obj.countdownValue : 3;
+    const winners = Array.isArray(obj.winners) ? obj.winners : [];
+    const shufflePool = Array.isArray(obj.shufflePool) ? obj.shufflePool : [];
+
+    return {
+        phase,
+        drawMode,
+        roundType,
+        roundNumber,
+        drawCount,
+        currentPrizeId: typeof obj.currentPrizeId === 'string' ? obj.currentPrizeId : null,
+        prizeName: typeof obj.prizeName === 'string' ? obj.prizeName : null,
+        prizeDescription: typeof obj.prizeDescription === 'string' ? obj.prizeDescription : null,
+        winners,
+        shufflePool,
+        countdownValue,
+    };
+}
+
+function parseStoredState(rawString: string): DrawState {
+    try {
+        return normalizeDrawState(JSON.parse(rawString));
+    } catch {
+        return DEFAULT_DRAW_STATE;
+    }
+}
+
+function setStoreState(next: DrawState, persistLocal = false): void {
+    currentState = next;
+    if (persistLocal && typeof window !== 'undefined') {
+        try {
+            window.localStorage.setItem(DRAW_STATE_STORAGE_KEY, JSON.stringify(next));
+        } catch (error) {
+            console.error('Failed to persist drawState:', error);
+        }
+    }
+    notifyListeners();
+}
+
+function subscribeStore(listener: () => void): () => void {
+    listeners.add(listener);
+    return () => {
+        listeners.delete(listener);
+    };
+}
+
+function getClientSnapshot(): DrawState {
+    if (!initializedFromStorage && typeof window !== 'undefined') {
+        initializedFromStorage = true;
+        const stored = window.localStorage.getItem(DRAW_STATE_STORAGE_KEY);
+        if (stored) {
+            currentState = parseStoredState(stored);
+        }
+    }
+    return currentState;
+}
+
+function getServerSnapshot(): DrawState {
+    return DEFAULT_DRAW_STATE;
+}
 
 export function useDrawState() {
-    const [drawState, setDrawState] = useState<DrawState>(DEFAULT_STATE);
-    const channelRef = useRef<any>(null);
-    const isMaster = typeof window !== 'undefined' && window.location.pathname.includes('/admin');
+    const drawState = useSyncExternalStore(subscribeStore, getClientSnapshot, getServerSnapshot);
+    const channelRef = useRef<RealtimeChannel | null>(null);
 
     useEffect(() => {
-        // Load initial from localStorage as a fallback
-        const stored = localStorage.getItem('drawState');
-        if (stored) {
-            try {
-                setDrawState(JSON.parse(stored));
-            } catch (e) { }
-        }
+        const isMaster = window.location.pathname.includes('/admin');
 
-        // 1. Native Storage Event for same-machine multi-tab
+        // 1. Native Storage Event for same-machine multi-tab sync
         const handleStorage = (e: StorageEvent) => {
-            if (e.key === 'drawState' && e.newValue) {
-                setDrawState(JSON.parse(e.newValue));
+            if (e.key === DRAW_STATE_STORAGE_KEY && e.newValue) {
+                setStoreState(parseStoredState(e.newValue), false);
             }
         };
         window.addEventListener('storage', handleStorage);
 
-        // 2. Supabase Realtime Broadcast for cross-machine
+        // 2. Supabase Realtime Broadcast for cross-device sync
         if (isSupabaseConfigured) {
             const channel = supabase.channel('draw-state-channel');
             channelRef.current = channel;
 
             channel
-                .on(
-                    'broadcast',
-                    { event: 'sync-state' },
-                    (payload) => {
-                        console.log('Received sync-state:', payload);
-                        if (payload.payload) {
-                            setDrawState(payload.payload);
-                            localStorage.setItem('drawState', JSON.stringify(payload.payload));
-                        }
+                .on('broadcast', { event: 'sync-state' }, (payload) => {
+                    if (payload.payload) {
+                        const normalized = normalizeDrawState(payload.payload);
+                        setStoreState(normalized, true);
                     }
-                )
-                .on(
-                    'broadcast',
-                    { event: 'request-sync' },
-                    () => {
-                        // If this is the admin (master), send current state to the display that just connected
-                        if (isMaster) {
-                            const currentStateAttr = localStorage.getItem('drawState');
-                            if (currentStateAttr) {
-                                channel.send({
-                                    type: 'broadcast',
-                                    event: 'sync-state',
-                                    payload: JSON.parse(currentStateAttr)
-                                }).catch(console.error);
-                            }
-                        }
+                })
+                .on('broadcast', { event: 'request-sync' }, () => {
+                    if (isMaster) {
+                        channel
+                            .send({
+                                type: 'broadcast',
+                                event: 'sync-state',
+                                payload: getClientSnapshot(),
+                            })
+                            .catch(console.error);
                     }
-                )
+                })
                 .subscribe((status) => {
                     if (status === 'SUBSCRIBED' && !isMaster) {
-                        // Display connected, ask Admin for current state
-                        channel.send({
-                            type: 'broadcast',
-                            event: 'request-sync',
-                            payload: {}
-                        }).catch(console.error);
+                        channel
+                            .send({
+                                type: 'broadcast',
+                                event: 'request-sync',
+                                payload: {},
+                            })
+                            .catch(console.error);
                     }
                 });
         }
@@ -90,29 +178,25 @@ export function useDrawState() {
             window.removeEventListener('storage', handleStorage);
             if (channelRef.current) {
                 channelRef.current.unsubscribe();
+                channelRef.current = null;
             }
         };
-    }, [isMaster]);
+    }, []);
 
-    const updateState = (newState: Partial<DrawState>) => {
-        setDrawState(prev => {
-            const updated = { ...prev, ...newState };
+    const updateState = useCallback((partial: Partial<DrawState>) => {
+        const updated: DrawState = { ...getClientSnapshot(), ...partial };
+        setStoreState(updated, true);
 
-            // Local tab sync
-            localStorage.setItem('drawState', JSON.stringify(updated));
-
-            // Cross-device sync
-            if (isSupabaseConfigured && channelRef.current) {
-                channelRef.current.send({
+        if (isSupabaseConfigured && channelRef.current) {
+            channelRef.current
+                .send({
                     type: 'broadcast',
                     event: 'sync-state',
-                    payload: updated
-                }).catch(console.error);
-            }
-
-            return updated;
-        });
-    };
+                    payload: updated,
+                })
+                .catch(console.error);
+        }
+    }, []);
 
     return { drawState, updateState };
 }

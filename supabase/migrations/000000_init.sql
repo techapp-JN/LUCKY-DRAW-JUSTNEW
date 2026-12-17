@@ -23,14 +23,20 @@ CREATE TABLE IF NOT EXISTS prizes (
 -- Create draw_logs table
 CREATE TABLE IF NOT EXISTS draw_logs (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  prize_id UUID REFERENCES prizes(id) ON DELETE CASCADE,
+  prize_id UUID REFERENCES prizes(id) ON DELETE SET NULL,
   participant_id TEXT REFERENCES participants(id) ON DELETE CASCADE,
+  participant_name TEXT,
+  participant_department TEXT,
+  prize_name TEXT,
+  round_number INTEGER DEFAULT 1,
+  round_type TEXT DEFAULT 'NORMAL', -- 'NORMAL', 'SPECIAL'
+  draw_mode TEXT DEFAULT 'COUNT', -- 'COUNT', 'PRIZE'
   operator TEXT DEFAULT 'Admin',
   drawn_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
 );
 
 -- Insert some dummy prizes for testing
 INSERT INTO prizes (name, description, total_amount, draw_order) VALUES 
-('รางวัลที่ 1: MacBook Pro', 'M2 Chip, 16GB RAM', 1, 1),
+('รางวัลที่ 1: MacBook Pro', 'M4 Chip, 16GB RAM', 1, 1),
 ('รางวัลที่ 2: iPad Pro', '11 inch, 256GB', 3, 2),
-('รางวัลที่ 3: AirPods Pro', 'Gen 2', 5, 3);
+('รางวัลที่ 3: AirPods Pro', 'USB-C', 5, 3);

@@ -15,14 +15,14 @@
   --color-success: #059669;
   --color-danger: #E11D48;
 
-  --font-prompt: var(--font-prompt), sans-serif;
+  --font-sans: var(--font-prompt), sans-serif;
 }
 
 @layer base {
   body {
     background-color: var(--color-bg-main);
     color: var(--color-text-main);
-    font-family: var(--font-prompt);
+    font-family: var(--font-prompt), sans-serif;
     -webkit-font-smoothing: antialiased;
   }
 }
@@ -41,5 +41,16 @@
     -webkit-background-clip: text;
     color: transparent;
     background-image: linear-gradient(to right, #FF0055, #FF5500, #FFB300);
+  }
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
   }
 }
