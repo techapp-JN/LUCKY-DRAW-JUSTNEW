@@ -24,6 +24,11 @@ import {
     Eye,
     EyeOff,
     Tv,
+    Video,
+    Upload,
+    Cloud,
+    HardDrive,
+    Ban,
 } from 'lucide-react';
 import { useDrawState, type WinnerSnapshot } from '@/lib/useDrawState';
 import {
@@ -35,8 +40,15 @@ import {
     type Prize,
     type RoundType,
 } from '@/lib/dataService';
+import {
+    videoService,
+    DEFAULT_VIDEO_URL,
+    DEFAULT_VIDEO_NAME,
+    formatFileSize,
+    type StoredVideoItem,
+} from '@/lib/videoService';
 
-type AdminTab = 'CONTROL' | 'REPORT' | 'PARTICIPANTS' | 'PRIZES';
+type AdminTab = 'CONTROL' | 'REPORT' | 'PARTICIPANTS' | 'PRIZES' | 'VIDEO';
 type ToastState = { type: 'success' | 'error' | 'info'; message: string } | null;
 
 type RoundSummaryGroup = {
@@ -114,6 +126,17 @@ export default function AdminDashboard() {
     const [newPrize, setNewPrize] = useState({ name: '', description: '', total_amount: 1 });
     const [prizeAmountDrafts, setPrizeAmountDrafts] = useState<Record<string, string>>({});
 
+    // Background video library state
+    const [videos, setVideos] = useState<StoredVideoItem[]>([]);
+    const [isUploadingVideo, setIsUploadingVideo] = useState<boolean>(false);
+    const [previewVideo, setPreviewVideo] = useState<{
+        sourceKey: string | null;
+        playableUrl: string | null;
+    }>({
+        sourceKey: DEFAULT_VIDEO_URL,
+        playableUrl: DEFAULT_VIDEO_URL,
+    });
+
     // Inline status notification
     const [toast, setToast] = useState<ToastState>(null);
 
@@ -149,14 +172,16 @@ export default function AdminDashboard() {
 
     const refreshData = useCallback(async () => {
         try {
-            const [p, pr, logs] = await Promise.all([
+            const [p, pr, logs, vids] = await Promise.all([
                 dataService.getParticipants(),
                 dataService.getPrizes(),
                 dataService.getDrawLogs(),
+                videoService.listVideos(),
             ]);
             setParticipants(p);
             setPrizes(pr);
             setDrawLogs(logs);
+            setVideos(vids);
         } catch (err) {
             const msg = err instanceof Error ? err.message : 'ไม่สามารถโหลดข้อมูลได้';
             showToast('error', `โหลดข้อมูลไม่สำเร็จ: ${msg}`);
@@ -169,12 +194,14 @@ export default function AdminDashboard() {
             dataService.getParticipants(),
             dataService.getPrizes(),
             dataService.getDrawLogs(),
+            videoService.listVideos(),
         ])
-            .then(([p, pr, logs]) => {
+            .then(([p, pr, logs, vids]) => {
                 if (cancelled) return;
                 setParticipants(p);
                 setPrizes(pr);
                 setDrawLogs(logs);
+                setVideos(vids);
             })
             .catch((err) => {
                 if (cancelled) return;
@@ -185,6 +212,46 @@ export default function AdminDashboard() {
             cancelled = true;
         };
     }, [activeTab]);
+
+    // Resolve active background video for Admin preview player
+    useEffect(() => {
+        let cancelled = false;
+        let createdObjectUrl: string | null = null;
+        const requestedUrl = drawState.backgroundVideoUrl;
+
+        videoService
+            .resolvePlayableUrl(requestedUrl)
+            .then((res) => {
+                if (cancelled) {
+                    if (res.isObjectUrl && res.playableUrl) {
+                        URL.revokeObjectURL(res.playableUrl);
+                    }
+                    return;
+                }
+                if (res.isObjectUrl && res.playableUrl) {
+                    createdObjectUrl = res.playableUrl;
+                }
+                setPreviewVideo({
+                    sourceKey: requestedUrl,
+                    playableUrl: res.playableUrl,
+                });
+            })
+            .catch(() => {
+                if (!cancelled) {
+                    setPreviewVideo({
+                        sourceKey: requestedUrl,
+                        playableUrl: requestedUrl ? DEFAULT_VIDEO_URL : null,
+                    });
+                }
+            });
+
+        return () => {
+            cancelled = true;
+            if (createdObjectUrl) {
+                URL.revokeObjectURL(createdObjectUrl);
+            }
+        };
+    }, [drawState.backgroundVideoUrl]);
 
     // Derived stats
     const activeParticipants = useMemo(
@@ -496,10 +563,10 @@ export default function AdminDashboard() {
                 timersRef.current.intervalId = null;
             }
 
-            updateState({ phase: 'SHUFFLE' });
+            updateState({ phase: 'SHUFFLE', roundType });
 
             const suspenseTimer = setTimeout(() => {
-                updateState({ phase: 'SUSPENSE' });
+                updateState({ phase: 'SUSPENSE', roundType });
 
                 const revealTimer = setTimeout(async () => {
                     try {
@@ -513,6 +580,7 @@ export default function AdminDashboard() {
 
                         updateState({
                             phase: 'WINNER',
+                            roundType,
                             roundNumber: result.roundNumber || targetRoundNumber,
                             winners: winnerSnapshots,
                         });
@@ -683,6 +751,73 @@ export default function AdminDashboard() {
         }
     };
 
+    const handleVideoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        e.target.value = '';
+        if (!file) return;
+
+        setIsUploadingVideo(true);
+        try {
+            const uploaded = await videoService.uploadVideo(file);
+            updateState({
+                backgroundVideoUrl: uploaded.url,
+                backgroundVideoName: uploaded.name,
+            });
+            await refreshData();
+            showToast(
+                'success',
+                uploaded.source === 'cloud'
+                    ? `อัปโหลดและเปลี่ยนพื้นหลังเป็น "${uploaded.name}" (Cloud Sync ข้ามอุปกรณ์) เรียบร้อย`
+                    : `อัปโหลดและเปลี่ยนพื้นหลังเป็น "${uploaded.name}" (จัดเก็บในเครื่องนี้) เรียบร้อย`
+            );
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'อัปโหลดวิดีโอไม่สำเร็จ';
+            showToast('error', `อัปโหลด VDO ไม่สำเร็จ: ${msg}`);
+        } finally {
+            setIsUploadingVideo(false);
+        }
+    };
+
+    const handleSelectVideo = (url: string | null, name: string | null) => {
+        updateState({
+            backgroundVideoUrl: url,
+            backgroundVideoName: name,
+        });
+        showToast(
+            'info',
+            url === null
+                ? 'ปิด/ลบ VDO พื้นหลังบนหน้าจอ Presentation แล้ว'
+                : `เปลี่ยนพื้นหลังเป็น "${name || 'VDO'}" เรียบร้อยแล้ว`
+        );
+    };
+
+    const handleDeleteVideo = async (item: StoredVideoItem) => {
+        if (!confirm(`ต้องการลบวิดีโอ "${item.name}" ออกจากระบบใช่หรือไม่?`)) return;
+        try {
+            await videoService.deleteVideo(item);
+            if (drawState.backgroundVideoUrl === item.url) {
+                updateState({
+                    backgroundVideoUrl: DEFAULT_VIDEO_URL,
+                    backgroundVideoName: DEFAULT_VIDEO_NAME,
+                });
+            }
+            await refreshData();
+            showToast('success', `ลบวิดีโอ "${item.name}" เรียบร้อยแล้ว`);
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'ลบวิดีโอไม่สำเร็จ';
+            showToast('error', `ลบ VDO ไม่สำเร็จ: ${msg}`);
+        }
+    };
+
+    const activePreviewSrc =
+        drawState.backgroundVideoUrl === null
+            ? null
+            : previewVideo.sourceKey === drawState.backgroundVideoUrl
+            ? previewVideo.playableUrl
+            : drawState.backgroundVideoUrl.startsWith('idb://')
+            ? null
+            : drawState.backgroundVideoUrl;
+
     return (
         <div className="space-y-6">
             {/* Top Status & Toast Bar */}
@@ -832,6 +967,17 @@ export default function AdminDashboard() {
                     >
                         <Gift size={17} /> ของรางวัล ({prizes.length})
                     </button>
+                    <button
+                        type="button"
+                        onClick={() => setActiveTab('VIDEO')}
+                        className={`flex items-center gap-2 px-4 sm:px-5 py-2.5 rounded-xl transition-all font-semibold text-sm ${
+                            activeTab === 'VIDEO'
+                                ? 'bg-gradient-to-r from-[#A97590] to-[#8C88B8] text-white shadow-sm'
+                                : 'text-[#6A6276] hover:bg-[#F7F2F7] hover:text-[#2E2936]'
+                        }`}
+                    >
+                        <Video size={17} /> พื้นหลัง VDO
+                    </button>
                 </div>
             </div>
 
@@ -871,35 +1017,48 @@ export default function AdminDashboard() {
                                         </span>
                                     </div>
                                     <p className="text-xs text-[#7D758A] mt-0.5">
-                                        {drawState.hideOverlay
-                                            ? 'ซ่อน UI การสุ่มทั้งหมดแล้ว (เมื่อกดเริ่มสุ่ม หน้าจอจะแสดงขึ้นมาให้อัตโนมัติ)'
-                                            : 'กดซ่อนเพื่อโชว์วิดีโอพื้นหลัง HNY.mp4 แบบเต็มจอสวยงามระหว่างรอการสุ่ม'}
+                                        VDO ปัจจุบัน:{' '}
+                                        <strong className="text-[#4A4256]">
+                                            {drawState.backgroundVideoUrl
+                                                ? drawState.backgroundVideoName || 'Custom VDO'
+                                                : 'ปิดอยู่ (ไม่มี VDO พื้นหลัง)'}
+                                        </strong>
                                     </p>
                                 </div>
                             </div>
 
-                            <button
-                                type="button"
-                                disabled={isDrawing}
-                                onClick={handleToggleOverlay}
-                                className={`shrink-0 w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl font-semibold text-sm transition-all border disabled:opacity-50 ${
-                                    drawState.hideOverlay
-                                        ? 'bg-gradient-to-r from-[#8E88BE] to-[#A67896] text-white border-transparent shadow-sm hover:opacity-95'
-                                        : 'bg-[#F6F1F8] hover:bg-[#EDE4F1] text-[#6D5578] border-[#DFD2E6]'
-                                }`}
-                            >
-                                {drawState.hideOverlay ? (
-                                    <>
-                                        <Eye size={16} />
-                                        <span>แสดงหน้าจอการสุ่ม</span>
-                                    </>
-                                ) : (
-                                    <>
-                                        <EyeOff size={16} />
-                                        <span>ซ่อนการสุ่มทั้งหมด (โชว์ VDO)</span>
-                                    </>
-                                )}
-                            </button>
+                            <div className="flex flex-wrap gap-2 w-full sm:w-auto">
+                                <button
+                                    type="button"
+                                    onClick={() => setActiveTab('VIDEO')}
+                                    className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl font-semibold text-xs sm:text-sm bg-white hover:bg-[#FAF6FB] text-[#6A6276] border border-[#E4DCE8] transition-colors"
+                                >
+                                    <Video size={15} />
+                                    <span>เปลี่ยน VDO</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={isDrawing}
+                                    onClick={handleToggleOverlay}
+                                    className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl font-semibold text-xs sm:text-sm transition-all border disabled:opacity-50 ${
+                                        drawState.hideOverlay
+                                            ? 'bg-gradient-to-r from-[#8E88BE] to-[#A67896] text-white border-transparent shadow-sm hover:opacity-95'
+                                            : 'bg-[#F6F1F8] hover:bg-[#EDE4F1] text-[#6D5578] border-[#DFD2E6]'
+                                    }`}
+                                >
+                                    {drawState.hideOverlay ? (
+                                        <>
+                                            <Eye size={16} />
+                                            <span>แสดงหน้าจอสุ่ม</span>
+                                        </>
+                                    ) : (
+                                        <>
+                                            <EyeOff size={16} />
+                                            <span>ซ่อนการสุ่ม (โชว์ VDO)</span>
+                                        </>
+                                    )}
+                                </button>
+                            </div>
                         </div>
 
                         {/* Main Control Panel */}
@@ -1681,18 +1840,18 @@ export default function AdminDashboard() {
                                             <td className="py-3 px-4 text-[#746C80]">{p.department || '-'}</td>
                                             <td className="py-3 px-4">
                                                 <div className="flex flex-wrap items-center gap-1.5">
+                                                    {specialCount > 0 && (
+                                                        <span className="inline-flex items-center gap-1 bg-[#FCF2DF] text-[#9A6D3B] border border-[#EBD4B0] font-semibold px-2.5 py-1 rounded-full text-xs">
+                                                            <Sparkles size={11} /> รอบพิเศษ x{specialCount}
+                                                        </span>
+                                                    )}
                                                     {p.status === 'Winner' ? (
                                                         <span className="bg-[#F9EEF3] text-[#98627C] border border-[#EBD7E1] font-semibold px-3 py-1 rounded-full text-xs">
-                                                            ได้รางวัลแล้ว{normalRound ? ` (รอบที่ ${normalRound})` : ''}
+                                                            ได้รางวัลรอบปกติ{normalRound ? ` (รอบที่ ${normalRound})` : ''}
                                                         </span>
                                                     ) : (
                                                         <span className="bg-[#ECF6F2] text-[#417867] border border-[#CDE6DD] font-semibold px-3 py-1 rounded-full text-xs">
-                                                            Active (รอสุ่มรอบปกติ)
-                                                        </span>
-                                                    )}
-                                                    {specialCount > 0 && (
-                                                        <span className="inline-flex items-center gap-1 bg-[#FCF2DF] text-[#9A6D3B] border border-[#EBD4B0] font-semibold px-2.5 py-0.5 rounded-full text-xs">
-                                                            <Sparkles size={11} /> รอบพิเศษ x{specialCount}
+                                                            {specialCount > 0 ? 'ยังสุ่มรอบปกติได้' : 'Active (รอสุ่มรอบปกติ)'}
                                                         </span>
                                                     )}
                                                 </div>
@@ -1881,6 +2040,242 @@ export default function AdminDashboard() {
                                 ไม่มีรางวัลในระบบ (No prizes added yet)
                             </div>
                         )}
+                    </div>
+                </div>
+            )}
+
+            {/* ================= VIDEO BACKGROUND TAB (จัดการ VDO พื้นหลัง) ================= */}
+            {activeTab === 'VIDEO' && (
+                <div className="bg-white/85 backdrop-blur-md border border-[#EAE3EE] shadow-[0_8px_30px_rgba(148,136,166,0.08)] rounded-3xl p-6 space-y-6">
+                    <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+                        <div>
+                            <h2 className="text-xl sm:text-2xl font-bold text-[#2E2936] flex items-center gap-2.5">
+                                <Video className="text-[#9E6B84]" /> จัดการวิดีโอพื้นหลังหน้าจอ Presentation
+                            </h2>
+                            <p className="text-sm text-[#787085] mt-0.5">
+                                อัปโหลด เปลี่ยน หรือลบวิดีโอพื้นหลัง (รองรับ .mp4, .webm, .mov) และเล่นวนไร้รอยต่อแบบ Crossfade อัตโนมัติ
+                            </p>
+                        </div>
+
+                        <div className="flex flex-wrap gap-2.5">
+                            <label
+                                className={`cursor-pointer bg-gradient-to-r from-[#A97590] to-[#8C88B8] hover:brightness-105 text-white font-semibold px-4 py-2.5 rounded-xl flex items-center gap-2 text-sm shadow-xs transition-all ${
+                                    isUploadingVideo ? 'opacity-60 pointer-events-none' : ''
+                                }`}
+                            >
+                                <Upload size={16} />
+                                <span>{isUploadingVideo ? 'กำลังอัปโหลด...' : 'อัปโหลด VDO ใหม่'}</span>
+                                <input
+                                    type="file"
+                                    accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov"
+                                    className="hidden"
+                                    disabled={isUploadingVideo}
+                                    onChange={handleVideoUpload}
+                                />
+                            </label>
+
+                            {drawState.backgroundVideoUrl !== null && (
+                                <button
+                                    type="button"
+                                    onClick={() => handleSelectVideo(null, null)}
+                                    className="bg-[#FDF1F3] text-[#B35867] border border-[#F0D1D7] hover:bg-[#F9E3E7] font-semibold px-4 py-2.5 rounded-xl flex items-center gap-2 text-sm transition-colors"
+                                >
+                                    <Ban size={16} /> ปิด / ลบ VDO พื้นหลัง
+                                </button>
+                            )}
+                        </div>
+                    </div>
+
+                    {/* Active Video Preview */}
+                    <div className="grid grid-cols-1 lg:grid-cols-5 gap-5 items-stretch">
+                        <div className="lg:col-span-3 rounded-2xl overflow-hidden border border-[#E5DCE9] bg-gradient-to-br from-[#231F32] via-[#312D46] to-[#243247] relative aspect-video flex items-center justify-center shadow-inner">
+                            {activePreviewSrc ? (
+                                <video
+                                    key={activePreviewSrc}
+                                    src={activePreviewSrc}
+                                    autoPlay
+                                    loop
+                                    muted
+                                    playsInline
+                                    className="w-full h-full object-cover"
+                                />
+                            ) : (
+                                <div className="text-center px-6">
+                                    <Video className="w-10 h-10 text-white/45 mx-auto mb-2" />
+                                    <div className="text-white/90 font-semibold text-base">
+                                        ปิดการใช้งาน VDO พื้นหลังอยู่
+                                    </div>
+                                    <p className="text-white/60 text-xs mt-1">
+                                        หน้าจอ Presentation จะแสดงพื้นหลังสีเข้มสุภาพแทน
+                                    </p>
+                                </div>
+                            )}
+                            <div className="absolute top-3 left-3 px-3 py-1 rounded-full bg-black/50 backdrop-blur-md text-white text-xs font-semibold border border-white/20">
+                                พรีวิวพื้นหลังปัจจุบัน:{' '}
+                                {drawState.backgroundVideoUrl
+                                    ? drawState.backgroundVideoName || 'Custom VDO'
+                                    : 'ไม่มี VDO'}
+                            </div>
+                        </div>
+
+                        <div className="lg:col-span-2 bg-[#FAF7FB] border border-[#EAE2EE] rounded-2xl p-5 flex flex-col justify-between gap-4">
+                            <div className="space-y-3">
+                                <h3 className="font-bold text-[#2E2936] text-base">อัปโหลดหรือเปลี่ยน VDO พื้นหลัง</h3>
+                                <p className="text-xs text-[#7D758A] leading-relaxed">
+                                    เมื่ออัปโหลดเสร็จ ระบบจะเปลี่ยนพื้นหลังบนหน้า Presentation ให้ทันที หากต้องการใช้ข้ามอุปกรณ์บน Vercel แนะนำสร้าง Storage Bucket ชื่อ{' '}
+                                    <code className="bg-white px-1.5 py-0.5 rounded border border-[#E5DCE9] text-[#8E5B75]">
+                                        backgrounds
+                                    </code>{' '}
+                                    ใน Supabase (หากยังไม่ได้ตั้งค่า ระบบจะเก็บลงเครื่องอัตโนมัติและซิงค์ข้ามแท็บได้ทันที)
+                                </p>
+                            </div>
+
+                            <div className="space-y-2.5">
+                                <label
+                                    className={`w-full cursor-pointer border-2 border-dashed border-[#D6C3DB] hover:border-[#A97590] bg-white/90 hover:bg-[#FCF7FA] rounded-2xl p-4 flex flex-col items-center justify-center gap-1.5 text-center transition-colors ${
+                                        isUploadingVideo ? 'opacity-60 pointer-events-none' : ''
+                                    }`}
+                                >
+                                    <Upload size={22} className="text-[#9E6B84]" />
+                                    <span className="text-sm font-bold text-[#4A4256]">
+                                        {isUploadingVideo ? 'กำลังอัปโหลดไฟล์วิดีโอ...' : 'คลิกเพื่อเลือกไฟล์วิดีโอ (.mp4, .webm, .mov)'}
+                                    </span>
+                                    <span className="text-[11px] text-[#8E859B]">
+                                        แนะนำขนาด 1920x1080 (Full HD) เพื่อความคมชัดบนโปรเจกเตอร์
+                                    </span>
+                                    <input
+                                        type="file"
+                                        accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov"
+                                        className="hidden"
+                                        disabled={isUploadingVideo}
+                                        onChange={handleVideoUpload}
+                                    />
+                                </label>
+
+                                <button
+                                    type="button"
+                                    onClick={() => handleSelectVideo(DEFAULT_VIDEO_URL, DEFAULT_VIDEO_NAME)}
+                                    disabled={drawState.backgroundVideoUrl === DEFAULT_VIDEO_URL}
+                                    className="w-full bg-[#F6EEF3] hover:bg-[#EDE0E8] text-[#8F5C76] font-semibold py-2.5 px-4 rounded-xl text-xs sm:text-sm border border-[#E7D3DF] disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
+                                >
+                                    กลับไปใช้ HNY.mp4 (ค่าเริ่มต้น)
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* Video Library List */}
+                    <div className="space-y-3">
+                        <h3 className="text-sm font-bold text-[#5B5268]">
+                            รายการวิดีโอพื้นหลังทั้งหมด ({videos.length + 1} รายการ)
+                        </h3>
+
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                            {/* Built-in Default HNY.mp4 */}
+                            <div
+                                className={`rounded-2xl p-4 border flex items-center justify-between gap-3 transition-colors ${
+                                    drawState.backgroundVideoUrl === DEFAULT_VIDEO_URL
+                                        ? 'bg-[#FBF4F8] border-[#C69BB1] shadow-xs'
+                                        : 'bg-white border-[#EAE2EE]'
+                                }`}
+                            >
+                                <div className="flex items-center gap-3 min-w-0">
+                                    <div className="w-11 h-11 rounded-xl bg-[#F6EEF3] text-[#9E6B84] flex items-center justify-center shrink-0">
+                                        <Video size={20} />
+                                    </div>
+                                    <div className="min-w-0">
+                                        <div className="font-bold text-sm text-[#2E2936] truncate">
+                                            {DEFAULT_VIDEO_NAME}
+                                        </div>
+                                        <div className="text-xs text-[#867D92] flex items-center gap-2 mt-0.5">
+                                            <span className="bg-[#EEF0FA] text-[#5B649B] px-2 py-0.5 rounded-full text-[10px] font-semibold">
+                                                ไฟล์ในระบบ
+                                            </span>
+                                            <span>พร้อมใช้งานเสมอ</span>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div className="flex items-center gap-2 shrink-0">
+                                    {drawState.backgroundVideoUrl === DEFAULT_VIDEO_URL ? (
+                                        <span className="bg-[#ECF6F2] text-[#3F7362] border border-[#CDE6DD] font-semibold px-3 py-1.5 rounded-xl text-xs">
+                                            กำลังใช้งาน
+                                        </span>
+                                    ) : (
+                                        <button
+                                            type="button"
+                                            onClick={() => handleSelectVideo(DEFAULT_VIDEO_URL, DEFAULT_VIDEO_NAME)}
+                                            className="bg-[#F6EEF3] hover:bg-[#ECDBE5] text-[#945F79] font-semibold px-3.5 py-1.5 rounded-xl text-xs border border-[#E7D4DF] transition-colors"
+                                        >
+                                            เลือกใช้งาน
+                                        </button>
+                                    )}
+                                </div>
+                            </div>
+
+                            {/* Uploaded Custom Videos */}
+                            {videos.map((item) => {
+                                const isActive = drawState.backgroundVideoUrl === item.url;
+                                return (
+                                    <div
+                                        key={item.id}
+                                        className={`rounded-2xl p-4 border flex items-center justify-between gap-3 transition-colors ${
+                                            isActive
+                                                ? 'bg-[#FBF4F8] border-[#C69BB1] shadow-xs'
+                                                : 'bg-white border-[#EAE2EE]'
+                                        }`}
+                                    >
+                                        <div className="flex items-center gap-3 min-w-0">
+                                            <div className="w-11 h-11 rounded-xl bg-[#F2F3FB] text-[#6E77AD] flex items-center justify-center shrink-0">
+                                                <Video size={20} />
+                                            </div>
+                                            <div className="min-w-0">
+                                                <div className="font-bold text-sm text-[#2E2936] truncate">
+                                                    {item.name}
+                                                </div>
+                                                <div className="text-xs text-[#867D92] flex flex-wrap items-center gap-1.5 mt-0.5">
+                                                    {item.source === 'cloud' ? (
+                                                        <span className="inline-flex items-center gap-1 bg-[#ECF6F2] text-[#3F7362] px-2 py-0.5 rounded-full text-[10px] font-semibold">
+                                                            <Cloud size={10} /> Cloud
+                                                        </span>
+                                                    ) : (
+                                                        <span className="inline-flex items-center gap-1 bg-[#FCF2DF] text-[#9A6D3B] px-2 py-0.5 rounded-full text-[10px] font-semibold">
+                                                            <HardDrive size={10} /> ในเครื่องนี้
+                                                        </span>
+                                                    )}
+                                                    {item.size > 0 && <span>{formatFileSize(item.size)}</span>}
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        <div className="flex items-center gap-2 shrink-0">
+                                            {isActive ? (
+                                                <span className="bg-[#ECF6F2] text-[#3F7362] border border-[#CDE6DD] font-semibold px-3 py-1.5 rounded-xl text-xs">
+                                                    กำลังใช้งาน
+                                                </span>
+                                            ) : (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => handleSelectVideo(item.url, item.name)}
+                                                    className="bg-[#F6EEF3] hover:bg-[#ECDBE5] text-[#945F79] font-semibold px-3.5 py-1.5 rounded-xl text-xs border border-[#E7D4DF] transition-colors"
+                                                >
+                                                    เลือกใช้งาน
+                                                </button>
+                                            )}
+                                            <button
+                                                type="button"
+                                                onClick={() => handleDeleteVideo(item)}
+                                                className="text-[#C46E7D] hover:text-[#A54B5A] bg-[#FDF1F3] hover:bg-[#F9E3E7] p-2 rounded-xl transition-colors border border-[#F2D5DB]"
+                                                aria-label={`ลบวิดีโอ ${item.name}`}
+                                                title="ลบวิดีโอนี้"
+                                            >
+                                                <Trash2 size={15} />
+                                            </button>
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
                     </div>
                 </div>
             )}

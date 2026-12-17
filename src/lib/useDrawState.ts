@@ -4,6 +4,7 @@ import { useEffect, useRef, useCallback, useSyncExternalStore } from 'react';
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { supabase, isSupabaseConfigured } from './supabase';
 import type { DrawMode, RoundType } from './dataService';
+import { DEFAULT_VIDEO_NAME, DEFAULT_VIDEO_URL } from './videoService';
 
 export type WinnerSnapshot = {
     id: string;
@@ -14,6 +15,8 @@ export type WinnerSnapshot = {
 export type DrawState = {
     phase: 'READY' | 'COUNTDOWN' | 'SHUFFLE' | 'SUSPENSE' | 'WINNER';
     hideOverlay: boolean;
+    backgroundVideoUrl: string | null;
+    backgroundVideoName: string | null;
     drawMode: DrawMode;
     roundType: RoundType;
     roundNumber: number;
@@ -29,6 +32,8 @@ export type DrawState = {
 export const DEFAULT_DRAW_STATE: DrawState = {
     phase: 'READY',
     hideOverlay: false,
+    backgroundVideoUrl: DEFAULT_VIDEO_URL,
+    backgroundVideoName: DEFAULT_VIDEO_NAME,
     drawMode: 'COUNT',
     roundType: 'NORMAL',
     roundNumber: 1,
@@ -61,6 +66,20 @@ function normalizeDrawState(raw: unknown): DrawState {
     const validPhases: DrawState['phase'][] = ['READY', 'COUNTDOWN', 'SHUFFLE', 'SUSPENSE', 'WINNER'];
     const phase = obj.phase && validPhases.includes(obj.phase) ? obj.phase : 'READY';
     const hideOverlay = typeof obj.hideOverlay === 'boolean' ? obj.hideOverlay : false;
+    const backgroundVideoUrl =
+        obj.backgroundVideoUrl === null
+            ? null
+            : typeof obj.backgroundVideoUrl === 'string' && obj.backgroundVideoUrl.length > 0
+            ? obj.backgroundVideoUrl
+            : DEFAULT_VIDEO_URL;
+    const backgroundVideoName =
+        obj.backgroundVideoUrl === null
+            ? null
+            : typeof obj.backgroundVideoName === 'string' && obj.backgroundVideoName.length > 0
+            ? obj.backgroundVideoName
+            : backgroundVideoUrl === DEFAULT_VIDEO_URL
+            ? DEFAULT_VIDEO_NAME
+            : 'Custom Video';
     const drawMode: DrawMode = obj.drawMode === 'PRIZE' ? 'PRIZE' : 'COUNT';
     const roundType: RoundType = obj.roundType === 'SPECIAL' ? 'SPECIAL' : 'NORMAL';
     const roundNumber = typeof obj.roundNumber === 'number' && obj.roundNumber >= 1 ? obj.roundNumber : 1;
@@ -72,6 +91,8 @@ function normalizeDrawState(raw: unknown): DrawState {
     return {
         phase,
         hideOverlay,
+        backgroundVideoUrl,
+        backgroundVideoName,
         drawMode,
         roundType,
         roundNumber,

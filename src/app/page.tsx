@@ -6,6 +6,7 @@ import confetti from 'canvas-confetti';
 import { Eye, EyeOff, Snowflake, Sparkles, Trophy, Users } from 'lucide-react';
 import { useDrawState, type DrawState } from '@/lib/useDrawState';
 import { dataService } from '@/lib/dataService';
+import { videoService, DEFAULT_VIDEO_URL } from '@/lib/videoService';
 import { SeamlessVideoBackground } from '@/components/SeamlessVideoBackground';
 
 const SNOW_FLAKES = [
@@ -81,6 +82,53 @@ export default function PresentationScreen() {
   const { drawState, updateState } = useDrawState();
   const [fallbackNames, setFallbackNames] = useState<string[]>([]);
   const [shufflingNames, setShufflingNames] = useState<string[]>([]);
+  const [resolvedVideo, setResolvedVideo] = useState<{
+    sourceKey: string | null;
+    playableUrl: string | null;
+  }>({
+    sourceKey: DEFAULT_VIDEO_URL,
+    playableUrl: DEFAULT_VIDEO_URL,
+  });
+
+  // Resolve dynamic background video (Default /HNY.mp4, Cloud URL, IndexedDB blob, or null when deleted)
+  useEffect(() => {
+    let cancelled = false;
+    let createdObjectUrl: string | null = null;
+    const requestedUrl = drawState.backgroundVideoUrl;
+
+    videoService
+      .resolvePlayableUrl(requestedUrl)
+      .then((res) => {
+        if (cancelled) {
+          if (res.isObjectUrl && res.playableUrl) {
+            URL.revokeObjectURL(res.playableUrl);
+          }
+          return;
+        }
+        if (res.isObjectUrl && res.playableUrl) {
+          createdObjectUrl = res.playableUrl;
+        }
+        setResolvedVideo({
+          sourceKey: requestedUrl,
+          playableUrl: res.playableUrl,
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setResolvedVideo({
+            sourceKey: requestedUrl,
+            playableUrl: requestedUrl ? DEFAULT_VIDEO_URL : null,
+          });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      if (createdObjectUrl) {
+        URL.revokeObjectURL(createdObjectUrl);
+      }
+    };
+  }, [drawState.backgroundVideoUrl]);
 
   // Load fallback participant names once for shuffling if shufflePool wasn't sent
   useEffect(() => {
@@ -185,11 +233,27 @@ export default function PresentationScreen() {
   };
 
   const isPrizeWaiting = drawState.drawMode === 'PRIZE' && !drawState.currentPrizeId;
+  const activeVideoSrc =
+    drawState.backgroundVideoUrl === null
+      ? null
+      : resolvedVideo.sourceKey === drawState.backgroundVideoUrl
+      ? resolvedVideo.playableUrl
+      : drawState.backgroundVideoUrl.startsWith('idb://')
+      ? null
+      : drawState.backgroundVideoUrl;
 
   return (
-    <div className="relative flex flex-col items-center justify-center min-h-screen overflow-hidden bg-[#0F172A]">
-      {/* Seamless Dual-Layer Crossfade HNY Background Video (Zero white flash / Zero stutter) */}
-      <SeamlessVideoBackground src="/HNY.mp4" startOffset={0.35} endTrim={0.55} crossfadeMs={1200} />
+    <div className="relative flex flex-col items-center justify-center min-h-screen overflow-hidden bg-gradient-to-br from-[#231F32] via-[#312D46] to-[#243247]">
+      {/* Seamless Dual-Layer Crossfade Background Video (or calm twilight gradient when removed) */}
+      {activeVideoSrc && (
+        <SeamlessVideoBackground
+          key={activeVideoSrc}
+          src={activeVideoSrc}
+          startOffset={0.35}
+          endTrim={0.55}
+          crossfadeMs={1200}
+        />
+      )}
 
       {/* Ultra-light frosted mist & gentle falling snow (completely hidden when hideOverlay is active) */}
       <AnimatePresence>

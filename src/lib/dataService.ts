@@ -60,6 +60,36 @@ const STORAGE_KEYS = {
     DRAW_LOGS: 'luckydraw_draw_logs_v2',
 } as const;
 
+const OPERATOR_META_PREFIX = 'LDMETA:';
+
+type EncodedRoundMeta = {
+    r: number;
+    t: RoundType;
+    m: DrawMode;
+    p?: string | null;
+    n?: string;
+    d?: string;
+};
+
+function encodeOperatorMeta(meta: EncodedRoundMeta): string {
+    return `${OPERATOR_META_PREFIX}${JSON.stringify(meta)}`;
+}
+
+function decodeOperatorMeta(operatorValue?: string | null): Partial<EncodedRoundMeta> | null {
+    if (!operatorValue || !operatorValue.startsWith(OPERATOR_META_PREFIX)) {
+        return null;
+    }
+    try {
+        const parsed = JSON.parse(operatorValue.slice(OPERATOR_META_PREFIX.length)) as Partial<EncodedRoundMeta>;
+        if (parsed && typeof parsed === 'object') {
+            return parsed;
+        }
+        return null;
+    } catch {
+        return null;
+    }
+}
+
 const DEFAULT_MOCK_PARTICIPANTS: Participant[] = [
     { id: '001', name: 'สมชาย ใจดี', department: 'IT', status: 'Active' },
     { id: '002', name: 'สมหญิง รักดี', department: 'HR', status: 'Active' },
@@ -162,10 +192,21 @@ function generateId(prefix = 'id'): string {
     return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 }
 
+/**
+ * Bucket timestamps to 1-second resolution so legacy rows drawn together in the same batch
+ * automatically receive the exact same round number.
+ */
+function getBatchTimeKey(iso: string): string {
+    const ms = new Date(iso).getTime();
+    if (!Number.isFinite(ms)) return iso;
+    return String(Math.floor(ms / 1000));
+}
+
 type RawSupabaseDrawLog = {
     id: string;
     prize_id: string | null;
     participant_id: string;
+    operator?: string | null;
     participant_name?: string | null;
     participant_department?: string | null;
     prize_name?: string | null;
@@ -211,7 +252,7 @@ export const dataService = {
     getDrawLogs: async (): Promise<DrawLog[]> => {
         if (isSupabaseConfigured) {
             const [{ data: logsData, error }, participants, prizes] = await Promise.all([
-                supabase.from('draw_logs').select('*').order('drawn_at', { ascending: false }),
+                supabase.from('draw_logs').select('*').order('drawn_at', { ascending: true }),
                 dataService.getParticipants(),
                 dataService.getPrizes(),
             ]);
@@ -224,22 +265,86 @@ export const dataService = {
             const participantMap = new Map(participants.map((p) => [p.id, p]));
             const prizeMap = new Map(prizes.map((p) => [p.id, p]));
 
-            return ((logsData as RawSupabaseDrawLog[]) || []).map((row, idx) => {
+            // Group any legacy rows (without explicit round_number or operator LDMETA)
+            // by their draw batch timestamp so all winners drawn together share the exact same round number!
+            const legacyNormalBatchMap = new Map<string, number>();
+            const legacySpecialBatchMap = new Map<string, number>();
+            let legacyNormalCounter = 0;
+            let legacySpecialCounter = 0;
+
+            const normalizedChronological: DrawLog[] = ((logsData as RawSupabaseDrawLog[]) || []).map((row) => {
                 const participant = participantMap.get(row.participant_id);
                 const prize = row.prize_id ? prizeMap.get(row.prize_id) : undefined;
+                const opMeta = decodeOperatorMeta(row.operator);
+
+                const resolvedRoundType: RoundType =
+                    row.round_type === 'SPECIAL' || opMeta?.t === 'SPECIAL' ? 'SPECIAL' : 'NORMAL';
+
+                const resolvedDrawMode: DrawMode =
+                    row.draw_mode === 'PRIZE' || opMeta?.m === 'PRIZE'
+                        ? 'PRIZE'
+                        : row.draw_mode === 'COUNT' || opMeta?.m === 'COUNT'
+                        ? 'COUNT'
+                        : row.prize_id
+                        ? 'PRIZE'
+                        : 'COUNT';
+
+                let resolvedRoundNumber: number;
+                if (typeof row.round_number === 'number' && row.round_number >= 1) {
+                    resolvedRoundNumber = row.round_number;
+                    if (resolvedRoundType === 'SPECIAL') {
+                        legacySpecialCounter = Math.max(legacySpecialCounter, resolvedRoundNumber);
+                    } else {
+                        legacyNormalCounter = Math.max(legacyNormalCounter, resolvedRoundNumber);
+                    }
+                } else if (typeof opMeta?.r === 'number' && opMeta.r >= 1) {
+                    resolvedRoundNumber = opMeta.r;
+                    if (resolvedRoundType === 'SPECIAL') {
+                        legacySpecialCounter = Math.max(legacySpecialCounter, resolvedRoundNumber);
+                    } else {
+                        legacyNormalCounter = Math.max(legacyNormalCounter, resolvedRoundNumber);
+                    }
+                } else {
+                    const batchKey = `${resolvedRoundType}:${getBatchTimeKey(row.drawn_at)}:${row.prize_id || ''}`;
+                    if (resolvedRoundType === 'SPECIAL') {
+                        const existing = legacySpecialBatchMap.get(batchKey);
+                        if (existing !== undefined) {
+                            resolvedRoundNumber = existing;
+                        } else {
+                            legacySpecialCounter += 1;
+                            legacySpecialBatchMap.set(batchKey, legacySpecialCounter);
+                            resolvedRoundNumber = legacySpecialCounter;
+                        }
+                    } else {
+                        const existing = legacyNormalBatchMap.get(batchKey);
+                        if (existing !== undefined) {
+                            resolvedRoundNumber = existing;
+                        } else {
+                            legacyNormalCounter += 1;
+                            legacyNormalBatchMap.set(batchKey, legacyNormalCounter);
+                            resolvedRoundNumber = legacyNormalCounter;
+                        }
+                    }
+                }
+
                 return {
                     id: row.id,
                     prize_id: row.prize_id ?? null,
                     participant_id: row.participant_id,
-                    participant_name: row.participant_name || participant?.name || row.participant_id,
-                    participant_department: row.participant_department || participant?.department || '',
-                    prize_name: row.prize_name ?? prize?.name ?? null,
-                    round_number: row.round_number ?? (idx + 1),
-                    round_type: row.round_type === 'SPECIAL' ? 'SPECIAL' : 'NORMAL',
-                    draw_mode: row.draw_mode === 'PRIZE' ? 'PRIZE' : (row.prize_id ? 'PRIZE' : 'COUNT'),
+                    participant_name:
+                        row.participant_name || opMeta?.n || participant?.name || row.participant_id,
+                    participant_department:
+                        row.participant_department || opMeta?.d || participant?.department || '',
+                    prize_name: row.prize_name ?? opMeta?.p ?? prize?.name ?? null,
+                    round_number: resolvedRoundNumber,
+                    round_type: resolvedRoundType,
+                    draw_mode: resolvedDrawMode,
                     drawn_at: row.drawn_at,
                 };
             });
+
+            // Return newest first for display consistency
+            return normalizedChronological.reverse();
         }
 
         const logs = loadMockDrawLogs();
@@ -321,9 +426,19 @@ export const dataService = {
                 }
             }
 
+            // Always encode round metadata into `operator` (which exists on all versions of draw_logs)
+            // so round_number and SPECIAL status persist accurately even if 000001_add_round_columns.sql wasn't applied!
             const fullRows = newLogs.map((l) => ({
                 prize_id: l.prize_id,
                 participant_id: l.participant_id,
+                operator: encodeOperatorMeta({
+                    r: l.round_number,
+                    t: l.round_type,
+                    m: l.draw_mode,
+                    p: l.prize_name,
+                    n: l.participant_name,
+                    d: l.participant_department || '',
+                }),
                 participant_name: l.participant_name,
                 participant_department: l.participant_department || '',
                 prize_name: l.prize_name,
@@ -335,16 +450,24 @@ export const dataService = {
 
             const { error: logErr } = await supabase.from('draw_logs').insert(fullRows);
             if (logErr) {
-                // Fallback if DB schema hasn't applied 000001_add_round_columns.sql yet
-                console.warn('Extended draw_logs insert failed, attempting minimal insert:', logErr.message);
-                const minimalRows = newLogs.map((l) => ({
+                // Fallback for original 000000_init.sql schema: still saves full round & SPECIAL info in `operator`!
+                console.warn('Extended draw_logs insert failed, saving round metadata via operator column:', logErr.message);
+                const compatRows = newLogs.map((l) => ({
                     prize_id: l.prize_id,
                     participant_id: l.participant_id,
+                    operator: encodeOperatorMeta({
+                        r: l.round_number,
+                        t: l.round_type,
+                        m: l.draw_mode,
+                        p: l.prize_name,
+                        n: l.participant_name,
+                        d: l.participant_department || '',
+                    }),
                     drawn_at: l.drawn_at,
                 }));
-                const { error: fallbackErr } = await supabase.from('draw_logs').insert(minimalRows);
-                if (fallbackErr) {
-                    throw new Error(`บันทึกประวัติการสุ่มไม่สำเร็จ: ${fallbackErr.message}`);
+                const { error: compatErr } = await supabase.from('draw_logs').insert(compatRows);
+                if (compatErr) {
+                    throw new Error(`บันทึกประวัติการสุ่มไม่สำเร็จ: ${compatErr.message}`);
                 }
             }
 
@@ -380,7 +503,6 @@ export const dataService = {
     },
 
     importParticipants: async (csvData: ParticipantImportRow[]): Promise<number> => {
-        // Deduplicate by id (last row wins) to prevent PostgreSQL upsert conflict
         const uniqueMap = new Map<string, Participant>();
         for (const row of csvData) {
             const cleanId = String(row.id).trim();
