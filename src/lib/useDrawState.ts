@@ -13,6 +13,7 @@ export type WinnerSnapshot = {
 
 export type DrawState = {
     phase: 'READY' | 'COUNTDOWN' | 'SHUFFLE' | 'SUSPENSE' | 'WINNER';
+    hideOverlay: boolean;
     drawMode: DrawMode;
     roundType: RoundType;
     roundNumber: number;
@@ -27,6 +28,7 @@ export type DrawState = {
 
 export const DEFAULT_DRAW_STATE: DrawState = {
     phase: 'READY',
+    hideOverlay: false,
     drawMode: 'COUNT',
     roundType: 'NORMAL',
     roundNumber: 1,
@@ -58,6 +60,7 @@ function normalizeDrawState(raw: unknown): DrawState {
     const obj = raw as Partial<DrawState>;
     const validPhases: DrawState['phase'][] = ['READY', 'COUNTDOWN', 'SHUFFLE', 'SUSPENSE', 'WINNER'];
     const phase = obj.phase && validPhases.includes(obj.phase) ? obj.phase : 'READY';
+    const hideOverlay = typeof obj.hideOverlay === 'boolean' ? obj.hideOverlay : false;
     const drawMode: DrawMode = obj.drawMode === 'PRIZE' ? 'PRIZE' : 'COUNT';
     const roundType: RoundType = obj.roundType === 'SPECIAL' ? 'SPECIAL' : 'NORMAL';
     const roundNumber = typeof obj.roundNumber === 'number' && obj.roundNumber >= 1 ? obj.roundNumber : 1;
@@ -68,6 +71,7 @@ function normalizeDrawState(raw: unknown): DrawState {
 
     return {
         phase,
+        hideOverlay,
         drawMode,
         roundType,
         roundNumber,

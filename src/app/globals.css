@@ -1,19 +1,22 @@
 @import "tailwindcss";
 
 @theme inline {
-  --color-primary: #FF0055;
-  /* Neon Rose */
-  --color-secondary: #FF5500;
-  /* Fierce Orange */
-  --color-accent: #FFB300;
-  /* Vibrant Yellow */
-  --color-bg-main: #FFF5F2;
-  /* Warm Peach / Off-White */
+  /* Luxury Pastel Palette */
+  --color-primary: #9E6B84;
+  /* Dusty Mauve Rose */
+  --color-secondary: #7E87B8;
+  /* Soft Periwinkle Lavender */
+  --color-accent: #C49A6C;
+  /* Muted Champagne Gold */
+  --color-bg-main: #F8F5F7;
+  /* Warm Alabaster Pearl */
   --color-bg-card: #FFFFFF;
-  --color-text-main: #2B050B;
-  /* Deep Warm Violet/Brown */
-  --color-success: #059669;
-  --color-danger: #E11D48;
+  --color-text-main: #2E2936;
+  /* Deep Charcoal Plum */
+  --color-success: #4F8A78;
+  /* Soft Sage Mint */
+  --color-danger: #C86D7C;
+  /* Muted Rose Coral */
 
   --font-sans: var(--font-prompt), sans-serif;
 }
@@ -27,20 +30,76 @@
   }
 }
 
+@keyframes snow-drift {
+  0% {
+    transform: translate3d(0, -10vh, 0) scale(0.9);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.75;
+  }
+  85% {
+    opacity: 0.6;
+  }
+  100% {
+    transform: translate3d(28px, 108vh, 0) scale(1.05);
+    opacity: 0;
+  }
+}
+
 @layer utilities {
-  .hot-glow {
-    box-shadow: 0 0 30px rgba(255, 0, 85, 0.4), 0 0 60px rgba(255, 85, 0, 0.3);
+  .snow-glass {
+    background: linear-gradient(
+      135deg,
+      rgba(255, 255, 255, 0.24) 0%,
+      rgba(241, 248, 255, 0.13) 55%,
+      rgba(255, 255, 255, 0.18) 100%
+    );
+    backdrop-filter: blur(14px) saturate(125%);
+    -webkit-backdrop-filter: blur(14px) saturate(125%);
+    border: 1px solid rgba(255, 255, 255, 0.42);
+    box-shadow:
+      0 10px 40px rgba(15, 23, 42, 0.14),
+      0 0 28px rgba(255, 255, 255, 0.16),
+      inset 0 1px 1px rgba(255, 255, 255, 0.65);
   }
 
-  .hot-glow-text {
-    text-shadow: 0 0 15px rgba(255, 85, 0, 0.6), 0 0 30px rgba(255, 0, 85, 0.4);
+  .snow-glass-special {
+    background: linear-gradient(
+      135deg,
+      rgba(255, 251, 235, 0.28) 0%,
+      rgba(255, 255, 255, 0.16) 50%,
+      rgba(254, 243, 199, 0.2) 100%
+    );
+    backdrop-filter: blur(16px) saturate(130%);
+    -webkit-backdrop-filter: blur(16px) saturate(130%);
+    border: 1px solid rgba(254, 243, 199, 0.68);
+    box-shadow:
+      0 12px 44px rgba(15, 23, 42, 0.16),
+      0 0 36px rgba(253, 230, 138, 0.28),
+      inset 0 1px 1px rgba(255, 255, 255, 0.78);
   }
 
-  .hot-gradient-text {
-    background-clip: text;
-    -webkit-background-clip: text;
-    color: transparent;
-    background-image: linear-gradient(to right, #FF0055, #FF5500, #FFB300);
+  .snow-pill {
+    background: rgba(255, 255, 255, 0.2);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1px solid rgba(255, 255, 255, 0.45);
+    box-shadow:
+      0 4px 20px rgba(15, 23, 42, 0.12),
+      inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  }
+
+  .snow-text-shadow {
+    text-shadow:
+      0 2px 14px rgba(15, 23, 42, 0.55),
+      0 0 24px rgba(255, 255, 255, 0.3);
+  }
+
+  .animate-snow-drift {
+    animation-name: snow-drift;
+    animation-timing-function: linear;
+    animation-iteration-count: infinite;
   }
 }
 
