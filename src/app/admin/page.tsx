@@ -643,13 +643,17 @@ export default function AdminDashboard() {
                             winners: winnerSnapshots,
                         });
 
-                        if (selection.nextRoundRobinVisited) {
+                        if (selection.nextRoundRobinVisited || selection.shouldResetModeToRandom) {
                             const updatedVisited = selection.nextRoundRobinVisited;
+                            const resetToRandom = Boolean(selection.shouldResetModeToRandom);
                             updateSlaConfig((prev) => ({
                                 ...prev,
-                                ...(roundType === 'SPECIAL'
-                                    ? { roundRobinVisitedSpecial: updatedVisited }
-                                    : { roundRobinVisitedNormal: updatedVisited }),
+                                ...(resetToRandom ? { mode: 'RANDOM' as const } : {}),
+                                ...(updatedVisited
+                                    ? roundType === 'SPECIAL'
+                                        ? { roundRobinVisitedSpecial: updatedVisited }
+                                        : { roundRobinVisitedNormal: updatedVisited }
+                                    : {}),
                             }));
                         }
 
@@ -1030,7 +1034,7 @@ export default function AdminDashboard() {
                     <button
                         type="button"
                         onClick={handleOpenSlaTab}
-                        className={`relative flex items-center gap-2 px-4 sm:px-5 py-2.5 rounded-xl transition-all font-semibold text-sm ${
+                        className={`flex items-center gap-2 px-4 sm:px-5 py-2.5 rounded-xl transition-all font-semibold text-sm ${
                             activeTab === 'SLA'
                                 ? 'bg-gradient-to-r from-[#A97590] to-[#8C88B8] text-white shadow-sm'
                                 : 'text-[#6A6276] hover:bg-[#F7F2F7] hover:text-[#2E2936]'
@@ -1038,15 +1042,6 @@ export default function AdminDashboard() {
                     >
                         <ShieldCheck size={17} />
                         <span>SLA</span>
-                        {(slaConfig.mode !== 'RANDOM' ||
-                            slaConfig.excludedParticipantIds.length > 0) && (
-                            <span
-                                className={`w-2 h-2 rounded-full ${
-                                    activeTab === 'SLA' ? 'bg-amber-200' : 'bg-[#9E6B84]'
-                                }`}
-                                title="SLA settings active"
-                            />
-                        )}
                     </button>
                 </div>
             </div>
@@ -1823,7 +1818,7 @@ export default function AdminDashboard() {
                                 onClick={async () => {
                                     const confirmed = await swalConfirmKeyword({
                                         title: 'รีเซ็ตงานทั้งหมด?',
-                                        text: 'การรีเซ็ตงานจะลบประวัติการสุ่มทุกรอบและตั้งสถานะทุกคนกลับเป็น Active (รวมถึงรีเซ็ตคิววนแผนกใน SLA) กรุณาพิมพ์ YES เพื่อยืนยัน',
+                                        text: 'การรีเซ็ตงานจะลบประวัติการสุ่มทุกรอบและตั้งสถานะทุกคนกลับเป็น Active กรุณาพิมพ์ YES เพื่อยืนยัน',
                                         keyword: 'YES',
                                         placeholder: 'พิมพ์ YES เพื่อยืนยัน',
                                         confirmText: 'ยืนยันรีเซ็ตงาน',

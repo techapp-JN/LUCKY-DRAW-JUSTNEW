@@ -341,6 +341,7 @@ export type SelectWinnersResult =
           ok: true;
           winners: Participant[];
           nextRoundRobinVisited?: string[];
+          shouldResetModeToRandom?: boolean;
       }
     | {
           ok: false;
@@ -394,14 +395,12 @@ export function selectWinnersWithSla(params: SelectWinnersParams): SelectWinners
 
     // Deduplicate eligiblePool defensively by ID AND strictly strip out excluded participants
     const excludedSet = new Set(slaConfig.excludedParticipantIds);
-    let excludedFromPoolCount = 0;
     const seenInputIds = new Set<string>();
     const uniqueEligibleMap = new Map<string, Participant>();
     for (const p of eligiblePool) {
         if (seenInputIds.has(p.id)) continue;
         seenInputIds.add(p.id);
         if (excludedSet.has(p.id)) {
-            excludedFromPoolCount += 1;
             continue;
         }
         uniqueEligibleMap.set(p.id, p);
@@ -412,16 +411,13 @@ export function selectWinnersWithSla(params: SelectWinnersParams): SelectWinners
         return { ok: false, errorMessage: 'กรุณาระบุจำนวนผู้โชคดีอย่างน้อย 1 คน' };
     }
     if (uniqueEligible.length < requestedCount) {
-        const excludedHint =
-            excludedFromPoolCount > 0
-                ? ` (มีผู้ถูกตัดสิทธิ์ใน SLA ${excludedFromPoolCount} คน)`
-                : '';
+        // Keep message completely neutral — never expose SLA or exclusion details to regular admins
         return {
             ok: false,
             errorMessage:
                 roundType === 'SPECIAL'
-                    ? `เหลือผู้มีสิทธิ์สุ่มรอบพิเศษจริง ${uniqueEligible.length} คน${excludedHint} แต่ต้องการสุ่ม ${requestedCount} คน`
-                    : `เหลือผู้มีสิทธิ์สุ่มรอบปกติจริง ${uniqueEligible.length} คน${excludedHint} แต่ต้องการสุ่ม ${requestedCount} คน`,
+                    ? 'จำนวนผู้มีสิทธิ์สุ่มรอบพิเศษในรอบนี้ไม่เพียงพอ กรุณาลดจำนวนคนที่จะสุ่ม'
+                    : 'จำนวนผู้มีสิทธิ์สุ่มรอบปกติในรอบนี้ไม่เพียงพอ กรุณาลดจำนวนคนที่จะสุ่ม',
         };
     }
 
@@ -434,15 +430,9 @@ export function selectWinnersWithSla(params: SelectWinnersParams): SelectWinners
     }
 
     // 2. SPECIFIC_PEOPLE (เลือกเฉพาะคนได้ — ช่องที่ 1)
+    // Stealth behavior: if no eligible selected people remain (all have already won),
+    // silently fall back to normal random and auto-reset mode to RANDOM with ZERO alerts.
     if (slaConfig.mode === 'SPECIFIC_PEOPLE') {
-        if (slaConfig.selectedParticipantIds.length === 0) {
-            return {
-                ok: false,
-                errorMessage:
-                    'โหมด SLA "เลือกเฉพาะคน" ยังไม่ได้เลือกรายชื่อผู้รับรางวัล กรุณาเข้าไปเลือกในเมนู SLA หรือกดคืนค่าปกติ',
-            };
-        }
-
         const seenSelected = new Set<string>();
         const eligibleSelected: Participant[] = [];
         for (const id of slaConfig.selectedParticipantIds) {
@@ -456,29 +446,25 @@ export function selectWinnersWithSla(params: SelectWinnersParams): SelectWinners
 
         if (eligibleSelected.length === 0) {
             return {
-                ok: false,
-                errorMessage:
-                    roundType === 'SPECIAL'
-                        ? 'รายชื่อที่เลือกไว้ใน SLA ได้รับรางวัลรอบพิเศษครบทุกคนแล้ว (ไม่สามารถได้ซ้ำได้) กรุณาเลือกรายชื่อเพิ่มหรือเปลี่ยนโหมดในเมนู SLA'
-                        : 'รายชื่อที่เลือกไว้ใน SLA ได้รับรางวัลรอบปกติครบทุกคนแล้ว (ไม่สามารถได้ซ้ำได้) กรุณาเลือกรายชื่อเพิ่มหรือเปลี่ยนโหมดในเมนู SLA',
+                ok: true,
+                winners: pickRandomUnique(uniqueEligible, requestedCount),
+                shouldResetModeToRandom: true,
             };
         }
 
         if (eligibleSelected.length >= requestedCount) {
             const chosen = eligibleSelected.slice(0, requestedCount);
+            const remainingSelectedAfterDraw = eligibleSelected.length - chosen.length;
             return {
                 ok: true,
                 winners: pickRandomUnique(chosen, chosen.length),
+                shouldResetModeToRandom: remainingSelectedAfterDraw === 0,
             };
         }
 
-        if (!slaConfig.fillRemainingRandomly) {
-            return {
-                ok: false,
-                errorMessage: `รายชื่อที่เลือกไว้ใน SLA เหลือผู้มีสิทธิ์เพียง ${eligibleSelected.length} คน (ต้องการสุ่ม ${requestedCount} คน) กรุณาเพิ่มรายชื่อ ลดจำนวนสุ่ม หรือเปิด "เติมที่เหลือด้วยการสุ่มปกติ"`,
-            };
-        }
-
+        // Fewer eligible selected people than requestedCount:
+        // include all remaining selected people and silently fill the rest randomly,
+        // then auto-reset mode back to RANDOM since all selected people will have won.
         const selectedIdSet = new Set(eligibleSelected.map((p) => p.id));
         const remainingPool = uniqueEligible.filter((p) => !selectedIdSet.has(p.id));
         const extraWinners = pickRandomUnique(
@@ -489,19 +475,13 @@ export function selectWinnersWithSla(params: SelectWinnersParams): SelectWinners
         return {
             ok: true,
             winners: pickRandomUnique(combined, combined.length),
+            shouldResetModeToRandom: true,
         };
     }
 
     // 3. SPECIFIC_DEPT (เลือกเฉพาะเจาะจงแผนก)
+    // Stealth behavior: if selected departments are empty or exhausted, silently fill/fallback to RANDOM.
     if (slaConfig.mode === 'SPECIFIC_DEPT') {
-        if (slaConfig.selectedDepartments.length === 0) {
-            return {
-                ok: false,
-                errorMessage:
-                    'โหมด SLA "เลือกเฉพาะเจาะจงแผนก" ยังไม่ได้เลือกแผนก กรุณาเลือกอย่างน้อย 1 แผนกในเมนู SLA หรือกดคืนค่าปกติ',
-            };
-        }
-
         const selectedDeptSet = new Set(slaConfig.selectedDepartments);
         const deptPool = uniqueEligible.filter((p) =>
             selectedDeptSet.has(normalizeDepartment(p.department))
@@ -509,24 +489,28 @@ export function selectWinnersWithSla(params: SelectWinnersParams): SelectWinners
 
         if (deptPool.length === 0) {
             return {
-                ok: false,
-                errorMessage:
-                    roundType === 'SPECIAL'
-                        ? 'แผนกที่เลือกไว้ใน SLA ไม่มีผู้ที่เหลือสิทธิ์สุ่มรอบพิเศษแล้ว กรุณาเลือกแผนกเพิ่มหรือเปลี่ยนโหมดในเมนู SLA'
-                        : 'แผนกที่เลือกไว้ใน SLA ไม่มีผู้ที่เหลือสิทธิ์สุ่มรอบปกติแล้ว กรุณาเลือกแผนกเพิ่มหรือเปลี่ยนโหมดในเมนู SLA',
+                ok: true,
+                winners: pickRandomUnique(uniqueEligible, requestedCount),
+                shouldResetModeToRandom: true,
             };
         }
 
-        if (deptPool.length < requestedCount) {
+        if (deptPool.length >= requestedCount) {
             return {
-                ok: false,
-                errorMessage: `แผนกที่เลือกไว้ใน SLA เหลือผู้มีสิทธิ์เพียง ${deptPool.length} คน (ต้องการสุ่ม ${requestedCount} คน) กรุณาลดจำนวนคนสุ่มหรือเลือกแผนกเพิ่มในเมนู SLA`,
+                ok: true,
+                winners: pickRandomUnique(deptPool, requestedCount),
+                shouldResetModeToRandom: deptPool.length === requestedCount,
             };
         }
 
+        const deptPoolIds = new Set(deptPool.map((p) => p.id));
+        const remainingPool = uniqueEligible.filter((p) => !deptPoolIds.has(p.id));
+        const extraWinners = pickRandomUnique(remainingPool, requestedCount - deptPool.length);
+        const combined = [...deptPool, ...extraWinners];
         return {
             ok: true,
-            winners: pickRandomUnique(deptPool, requestedCount),
+            winners: pickRandomUnique(combined, combined.length),
+            shouldResetModeToRandom: true,
         };
     }
 
@@ -603,34 +587,28 @@ export function selectWinnersWithSla(params: SelectWinnersParams): SelectWinners
         return Math.max(0, defaultPcts[dept] ?? 0);
     };
 
-    // Ensure enough eligible people exist in departments with weight > 0
-    let eligibleInPositiveDepts = 0;
-    for (const [dept, list] of deptBuckets.entries()) {
-        if (getDeptWeight(dept) > 0) {
-            eligibleInPositiveDepts += list.length;
-        }
-    }
-
-    if (eligibleInPositiveDepts < requestedCount) {
-        return {
-            ok: false,
-            errorMessage: `แผนกที่มีสัดส่วนมากกว่า 0% เหลือผู้มีสิทธิ์รวมเพียง ${eligibleInPositiveDepts} คน (ต้องการสุ่ม ${requestedCount} คน) กรุณาเพิ่ม % ให้แผนกอื่นในเมนู SLA หรือลดจำนวนคนสุ่ม`,
-        };
-    }
-
     let totalWonSoFar = 0;
     for (const count of wonByDept.values()) {
         totalWonSoFar += count;
     }
 
     const winners: Participant[] = [];
+    let exhaustedPositiveDepts = false;
 
     for (let step = 0; step < requestedCount; step++) {
         const availPositiveDepts = Array.from(deptBuckets.entries())
             .filter(([dept, list]) => list.length > 0 && getDeptWeight(dept) > 0)
             .map(([dept]) => dept);
 
-        if (availPositiveDepts.length === 0) break;
+        if (availPositiveDepts.length === 0) {
+            // Silently fall back to remaining eligible participants from any department without alerting
+            exhaustedPositiveDepts = true;
+            const remainingOthers = Array.from(deptBuckets.values()).flat();
+            const needed = requestedCount - winners.length;
+            const extra = pickRandomUnique(remainingOthers, needed);
+            winners.push(...extra);
+            break;
+        }
 
         const sumWeight = availPositiveDepts.reduce((acc, d) => acc + getDeptWeight(d), 0);
         const projectedTotal = totalWonSoFar + 1;
@@ -665,5 +643,6 @@ export function selectWinnersWithSla(params: SelectWinnersParams): SelectWinners
     return {
         ok: true,
         winners: pickRandomUnique(winners, winners.length),
+        shouldResetModeToRandom: exhaustedPositiveDepts || undefined,
     };
 }

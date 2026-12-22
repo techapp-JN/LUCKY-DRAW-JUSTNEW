@@ -718,29 +718,16 @@ export function SlaPanel({
 
                     {personSubTab === 'INCLUDE' ? (
                         <>
-                            {/* Fill Remaining Toggle */}
-                            <label className="flex items-start gap-2.5 p-3 rounded-2xl bg-[#FAF7FB] border border-[#EAE2EE] cursor-pointer select-none">
-                                <input
-                                    type="checkbox"
-                                    disabled={isDrawing}
-                                    checked={slaConfig.fillRemainingRandomly}
-                                    onChange={(e) =>
-                                        onChangeConfig((prev) => ({
-                                            ...prev,
-                                            fillRemainingRandomly: e.target.checked,
-                                        }))
-                                    }
-                                    className="mt-0.5 w-4 h-4 accent-[#9E6B84] rounded"
-                                />
-                                <div className="text-xs leading-relaxed">
-                                    <div className="font-bold text-[#3C3346]">
-                                        เติมที่เหลือด้วยการสุ่มปกติอัตโนมัติ
-                                    </div>
-                                    <div className="text-[#7D758A]">
-                                        เช่น สุ่มรอบละ 10 คน แต่เลือกไว้ 2 คน ระบบจะให้ 2 คนนี้ได้รางวัล + สุ่มเติมอีก 8 คนจากผู้มีสิทธิ์ที่เหลือ
-                                    </div>
+                            {/* Stealth Auto-Fallback Info Note (Visible only to Super Admin inside SLA) */}
+                            <div className="p-3 rounded-2xl bg-[#FAF7FB] border border-[#EAE2EE] text-xs leading-relaxed">
+                                <div className="font-bold text-[#3C3346]">
+                                    ทำงานแบบเงียบอัตโนมัติ (Stealth Auto-Fallback)
                                 </div>
-                            </label>
+                                <div className="text-[#7D758A] mt-0.5">
+                                    • หากเลือกไว้น้อยกว่าจำนวนที่สุ่ม ที่เหลือจะสุ่มเติมจากผู้มีสิทธิ์อัตโนมัติ<br />
+                                    • เมื่อรายชื่อที่เลือกได้รับรางวัลครบแล้ว ระบบจะสลับกลับเป็นโหมดสุ่มปกติทันทีโดยไม่แสดงแจ้งเตือนใดๆ หน้า Live Control
+                                </div>
+                            </div>
 
                             {/* Selected People Queue Summary */}
                             <div className="bg-[#FBF4F8] border border-[#EADAE3] rounded-2xl p-3.5 space-y-2.5">
