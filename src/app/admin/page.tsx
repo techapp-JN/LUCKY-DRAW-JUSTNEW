@@ -17,10 +17,7 @@ import {
     Download,
     Printer,
     Hash,
-    CheckCircle2,
-    AlertCircle,
     Database,
-    X,
     Eye,
     EyeOff,
     Tv,
@@ -29,6 +26,7 @@ import {
     Cloud,
     HardDrive,
     Ban,
+    ShieldCheck,
 } from 'lucide-react';
 import { useDrawState, type WinnerSnapshot } from '@/lib/useDrawState';
 import {
@@ -47,9 +45,22 @@ import {
     formatFileSize,
     type StoredVideoItem,
 } from '@/lib/videoService';
+import {
+    SLA_ACCESS_PASSWORD,
+    pickRandomUnique,
+    selectWinnersWithSla,
+} from '@/lib/slaEngine';
+import { useSlaConfig } from '@/lib/useSlaConfig';
+import {
+    swalAlert,
+    swalConfirm,
+    swalConfirmKeyword,
+    swalPasswordPrompt,
+    swalToast,
+} from '@/lib/sweetAlert';
+import { SlaPanel } from '@/components/SlaPanel';
 
-type AdminTab = 'CONTROL' | 'REPORT' | 'PARTICIPANTS' | 'PRIZES' | 'VIDEO';
-type ToastState = { type: 'success' | 'error' | 'info'; message: string } | null;
+type AdminTab = 'CONTROL' | 'REPORT' | 'PARTICIPANTS' | 'PRIZES' | 'VIDEO' | 'SLA';
 
 type RoundSummaryGroup = {
     key: string;
@@ -62,18 +73,6 @@ type RoundSummaryGroup = {
 };
 
 const QUICK_COUNTS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20];
-
-function pickRandomUnique<T>(pool: T[], count: number): T[] {
-    const copy = [...pool];
-    const limit = Math.min(count, copy.length);
-    for (let i = 0; i < limit; i++) {
-        const j = i + Math.floor(Math.random() * (copy.length - i));
-        const temp = copy[i];
-        copy[i] = copy[j];
-        copy[j] = temp;
-    }
-    return copy.slice(0, limit);
-}
 
 function formatDateTime(iso: string): string {
     try {
@@ -104,6 +103,7 @@ function formatRoundDisplay(roundType: RoundType, roundNumber: number): string {
 
 export default function AdminDashboard() {
     const { drawState, updateState } = useDrawState();
+    const { slaConfig, updateSlaConfig } = useSlaConfig();
     const [participants, setParticipants] = useState<Participant[]>([]);
     const [prizes, setPrizes] = useState<Prize[]>([]);
     const [drawLogs, setDrawLogs] = useState<DrawLog[]>([]);
@@ -137,9 +137,6 @@ export default function AdminDashboard() {
         playableUrl: DEFAULT_VIDEO_URL,
     });
 
-    // Inline status notification
-    const [toast, setToast] = useState<ToastState>(null);
-
     // Active draw timers for reliable cancellation & unmount cleanup
     const timersRef = useRef<{
         intervalId: ReturnType<typeof setInterval> | null;
@@ -149,9 +146,20 @@ export default function AdminDashboard() {
         timeoutIds: [],
     });
 
-    const showToast = useCallback((type: 'success' | 'error' | 'info', message: string) => {
-        setToast({ type, message });
-    }, []);
+    const showToast = useCallback(
+        (type: 'success' | 'error' | 'info' | 'warning', message: string) => {
+            if (type === 'error' || type === 'warning') {
+                void swalAlert(
+                    type,
+                    type === 'error' ? 'เกิดข้อผิดพลาด' : 'แจ้งเตือน',
+                    message
+                );
+                return;
+            }
+            swalToast(type, message);
+        },
+        []
+    );
 
     const clearDrawTimers = useCallback(() => {
         if (timersRef.current.intervalId !== null) {
@@ -206,7 +214,7 @@ export default function AdminDashboard() {
             .catch((err) => {
                 if (cancelled) return;
                 const msg = err instanceof Error ? err.message : 'ไม่สามารถโหลดข้อมูลได้';
-                setToast({ type: 'error', message: `โหลดข้อมูลไม่สำเร็จ: ${msg}` });
+                void swalAlert('error', 'โหลดข้อมูลไม่สำเร็จ', msg);
             });
         return () => {
             cancelled = true;
@@ -253,12 +261,44 @@ export default function AdminDashboard() {
         };
     }, [drawState.backgroundVideoUrl]);
 
-    // Derived stats
+    // Derived stats & strict no-duplicate eligibility sets
+    const specialWinsByParticipant = useMemo(() => {
+        const counts = new Map<string, number>();
+        for (const log of drawLogs) {
+            if (log.round_type === 'SPECIAL') {
+                counts.set(log.participant_id, (counts.get(log.participant_id) || 0) + 1);
+            }
+        }
+        return counts;
+    }, [drawLogs]);
+
+    const normalRoundByParticipant = useMemo(() => {
+        const map = new Map<string, number>();
+        for (const log of drawLogs) {
+            if (log.round_type === 'NORMAL' && !map.has(log.participant_id)) {
+                map.set(log.participant_id, log.round_number);
+            }
+        }
+        return map;
+    }, [drawLogs]);
+
+    // Normal rounds: strictly exclude anyone who already won a Normal round
     const activeParticipants = useMemo(
-        () => participants.filter((p) => p.status === 'Active'),
-        [participants]
+        () =>
+            participants.filter(
+                (p) => p.status === 'Active' && !normalRoundByParticipant.has(p.id)
+            ),
+        [participants, normalRoundByParticipant]
     );
     const activeCount = activeParticipants.length;
+
+    // Special rounds: everyone is eligible (including Normal winners),
+    // EXCEPT anyone who already won a Special round (strictly no duplicate in Special rounds!)
+    const eligibleSpecialParticipants = useMemo(
+        () => participants.filter((p) => !specialWinsByParticipant.has(p.id)),
+        [participants, specialWinsByParticipant]
+    );
+    const specialEligibleCount = eligibleSpecialParticipants.length;
 
     const { normalRoundCount, specialRoundCount, nextNormalRound, nextSpecialRound } = useMemo(() => {
         const normalSet = new Set<number>();
@@ -280,26 +320,6 @@ export default function AdminDashboard() {
             nextNormalRound: maxNormal + 1,
             nextSpecialRound: maxSpecial + 1,
         };
-    }, [drawLogs]);
-
-    const specialWinsByParticipant = useMemo(() => {
-        const counts = new Map<string, number>();
-        for (const log of drawLogs) {
-            if (log.round_type === 'SPECIAL') {
-                counts.set(log.participant_id, (counts.get(log.participant_id) || 0) + 1);
-            }
-        }
-        return counts;
-    }, [drawLogs]);
-
-    const normalRoundByParticipant = useMemo(() => {
-        const map = new Map<string, number>();
-        for (const log of drawLogs) {
-            if (log.round_type === 'NORMAL' && !map.has(log.participant_id)) {
-                map.set(log.participant_id, log.round_number);
-            }
-        }
-        return map;
     }, [drawLogs]);
 
     const roundGroups = useMemo<RoundSummaryGroup[]>(() => {
@@ -359,6 +379,24 @@ export default function AdminDashboard() {
     const remainingInPrize = currentPrize
         ? Math.max(0, currentPrize.total_amount - currentPrize.drawn_amount)
         : 0;
+
+    // Open password-protected SLA tab
+    const handleOpenSlaTab = async () => {
+        if (activeTab === 'SLA') return;
+        const entered = await swalPasswordPrompt({
+            title: 'เข้าสู่เมนู SLA',
+            text: 'กรุณากรอกรหัสผ่านเพื่อเข้าถึงหน้าตั้งค่า SLA',
+            placeholder: 'กรอกรหัสผ่าน...',
+            confirmText: 'ปลดล็อก SLA',
+        });
+        if (entered === null) return;
+        if (entered === SLA_ACCESS_PASSWORD) {
+            setActiveTab('SLA');
+            swalToast('success', 'เข้าสู่เมนู SLA เรียบร้อยแล้ว');
+        } else {
+            await swalAlert('error', 'รหัสผ่านไม่ถูกต้อง', 'กรุณาตรวจสอบรหัสผ่านแล้วลองใหม่อีกครั้ง');
+        }
+    };
 
     // Toggle Hide/Show Overlay on Presentation Screen
     const handleToggleOverlay = () => {
@@ -489,29 +527,49 @@ export default function AdminDashboard() {
             }
         }
 
-        const candidatePool = roundType === 'SPECIAL' ? participants : activeParticipants;
+        const candidatePool =
+            roundType === 'SPECIAL' ? eligibleSpecialParticipants : activeParticipants;
+
+        if (participants.length === 0) {
+            showToast('warning', 'ยังไม่มีรายชื่อผู้เข้าร่วมในระบบ กรุณาอัปโหลด CSV ก่อน');
+            return;
+        }
 
         if (candidatePool.length === 0) {
             showToast(
-                'error',
+                'warning',
                 roundType === 'SPECIAL'
-                    ? 'ยังไม่มีรายชื่อผู้เข้าร่วมในระบบ กรุณาอัปโหลด CSV ก่อน'
-                    : 'ไม่มีผู้เข้าร่วมที่เหลือสำหรับรอบปกติแล้ว (สามารถใช้ปุ่มสุ่มรอบพิเศษเพื่อสุ่มจากทั้งหมดได้)'
+                    ? 'ผู้เข้าร่วมทุกคนได้รับรางวัลรอบพิเศษครบหมดแล้ว (ไม่สามารถได้ซ้ำในรอบพิเศษได้)'
+                    : 'ไม่มีผู้เข้าร่วมที่เหลือสำหรับรอบปกติแล้ว (สามารถใช้ปุ่มสุ่มรอบพิเศษเพื่อสุ่มจากผู้ที่ยังไม่เคยได้รางวัลพิเศษได้)'
             );
             return;
         }
 
         if (requestedCount > candidatePool.length) {
             showToast(
-                'error',
+                'warning',
                 roundType === 'SPECIAL'
-                    ? `จำนวนที่ต้องการสุ่ม (${requestedCount} คน) มากกว่าจำนวนผู้เข้าร่วมทั้งหมด (${candidatePool.length} คน)`
-                    : `เหลือผู้ที่ยังไม่เคยได้รางวัล ${candidatePool.length} คน (คุณระบุ ${requestedCount} คน) — กรุณาลดจำนวน หรือกดปุ่ม "สุ่มรอบพิเศษ" เพื่อสุ่มจากทั้งหมด`
+                    ? `เหลือผู้ที่ยังไม่เคยได้รางวัลรอบพิเศษ ${candidatePool.length} คน (คุณระบุ ${requestedCount} คน) — กรุณาลดจำนวนคนสุ่ม`
+                    : `เหลือผู้ที่ยังไม่เคยได้รางวัลรอบปกติ ${candidatePool.length} คน (คุณระบุ ${requestedCount} คน) — กรุณาลดจำนวน หรือกดปุ่ม "สุ่มรอบพิเศษ"`
             );
             return;
         }
 
-        const pickedParticipants = pickRandomUnique(candidatePool, requestedCount);
+        const selection = selectWinnersWithSla({
+            allParticipants: participants,
+            eligiblePool: candidatePool,
+            requestedCount,
+            roundType,
+            slaConfig,
+            drawLogs,
+        });
+
+        if (!selection.ok) {
+            showToast('warning', selection.errorMessage);
+            return;
+        }
+
+        const pickedParticipants = selection.winners;
         const winnerSnapshots: WinnerSnapshot[] = pickedParticipants.map((p) => ({
             id: p.id,
             name: p.name,
@@ -584,6 +642,16 @@ export default function AdminDashboard() {
                             roundNumber: result.roundNumber || targetRoundNumber,
                             winners: winnerSnapshots,
                         });
+
+                        if (selection.nextRoundRobinVisited) {
+                            const updatedVisited = selection.nextRoundRobinVisited;
+                            updateSlaConfig((prev) => ({
+                                ...prev,
+                                ...(roundType === 'SPECIAL'
+                                    ? { roundRobinVisitedSpecial: updatedVisited }
+                                    : { roundRobinVisitedNormal: updatedVisited }),
+                            }));
+                        }
 
                         await refreshData();
                         showToast(
@@ -672,7 +740,7 @@ export default function AdminDashboard() {
         const rows = chronological.map((log, idx) => [
             idx + 1,
             formatRoundDisplay(log.round_type, log.round_number),
-            log.round_type === 'SPECIAL' ? 'รอบพิเศษ (สุ่มทั้งหมด/ซ้ำได้)' : 'รอบปกติ',
+            log.round_type === 'SPECIAL' ? 'รอบพิเศษ (ไม่ซ้ำในรอบพิเศษ)' : 'รอบปกติ',
             log.draw_mode === 'PRIZE' ? 'แบบระบุของรางวัล' : 'แบบไม่ระบุของรางวัล (ระบุจำนวนคน)',
             log.prize_name || (log.round_type === 'SPECIAL' ? 'รางวัลพิเศษ' : 'ไม่ระบุของรางวัล'),
             log.participant_id,
@@ -792,7 +860,13 @@ export default function AdminDashboard() {
     };
 
     const handleDeleteVideo = async (item: StoredVideoItem) => {
-        if (!confirm(`ต้องการลบวิดีโอ "${item.name}" ออกจากระบบใช่หรือไม่?`)) return;
+        const confirmed = await swalConfirm({
+            title: 'ยืนยันการลบวิดีโอ?',
+            text: `ต้องการลบวิดีโอ "${item.name}" ออกจากระบบใช่หรือไม่?`,
+            confirmText: 'ลบวิดีโอ',
+            danger: true,
+        });
+        if (!confirmed) return;
         try {
             await videoService.deleteVideo(item);
             if (drawState.backgroundVideoUrl === item.url) {
@@ -820,7 +894,7 @@ export default function AdminDashboard() {
 
     return (
         <div className="space-y-6">
-            {/* Top Status & Toast Bar */}
+            {/* Top Status Bar */}
             <div className="no-print flex flex-wrap items-center justify-between gap-3">
                 <div className="inline-flex items-center gap-2 text-xs font-medium px-3.5 py-1.5 rounded-full bg-white/80 backdrop-blur-md border border-[#E8E0EC] text-[#6E667A] shadow-xs">
                     <Database
@@ -833,33 +907,6 @@ export default function AdminDashboard() {
                             : 'โหมดใช้งานในเครื่อง (LocalStorage Multi-Tab Sync)'}
                     </span>
                 </div>
-
-                {toast && (
-                    <div
-                        className={`flex items-center gap-2 px-4 py-2 rounded-2xl text-sm font-medium border shadow-sm backdrop-blur-md ${
-                            toast.type === 'success'
-                                ? 'bg-[#EEF7F4]/95 text-[#356959] border-[#CBE5DC]'
-                                : toast.type === 'error'
-                                ? 'bg-[#FDF1F3]/95 text-[#A54B5A] border-[#F1CFD6]'
-                                : 'bg-[#F2F3FB]/95 text-[#545D8E] border-[#D8DCF2]'
-                        }`}
-                    >
-                        {toast.type === 'success' ? (
-                            <CheckCircle2 size={16} />
-                        ) : (
-                            <AlertCircle size={16} />
-                        )}
-                        <span>{toast.message}</span>
-                        <button
-                            type="button"
-                            onClick={() => setToast(null)}
-                            className="ml-1 opacity-60 hover:opacity-100"
-                            aria-label="ปิดการแจ้งเตือน"
-                        >
-                            <X size={14} />
-                        </button>
-                    </div>
-                )}
             </div>
 
             {/* Luxury Pastel KPI Stat Cards */}
@@ -873,7 +920,9 @@ export default function AdminDashboard() {
                         <div className="text-2xl sm:text-3xl font-bold text-[#2E2936] leading-tight mt-0.5">
                             {participants.length}
                         </div>
-                        <div className="text-[11px] text-[#9A92A5] truncate">สิทธิ์สุ่มรอบพิเศษทั้งหมด</div>
+                        <div className="text-[11px] text-[#9A92A5] truncate">
+                            เหลือสิทธิ์รอบพิเศษ {specialEligibleCount} คน (ไม่ซ้ำ)
+                        </div>
                     </div>
                 </div>
 
@@ -977,6 +1026,27 @@ export default function AdminDashboard() {
                         }`}
                     >
                         <Video size={17} /> พื้นหลัง VDO
+                    </button>
+                    <button
+                        type="button"
+                        onClick={handleOpenSlaTab}
+                        className={`relative flex items-center gap-2 px-4 sm:px-5 py-2.5 rounded-xl transition-all font-semibold text-sm ${
+                            activeTab === 'SLA'
+                                ? 'bg-gradient-to-r from-[#A97590] to-[#8C88B8] text-white shadow-sm'
+                                : 'text-[#6A6276] hover:bg-[#F7F2F7] hover:text-[#2E2936]'
+                        }`}
+                    >
+                        <ShieldCheck size={17} />
+                        <span>SLA</span>
+                        {(slaConfig.mode !== 'RANDOM' ||
+                            slaConfig.excludedParticipantIds.length > 0) && (
+                            <span
+                                className={`w-2 h-2 rounded-full ${
+                                    activeTab === 'SLA' ? 'bg-amber-200' : 'bg-[#9E6B84]'
+                                }`}
+                                title="SLA settings active"
+                            />
+                        )}
                     </button>
                 </div>
             </div>
@@ -1286,7 +1356,7 @@ export default function AdminDashboard() {
                                     type="button"
                                     disabled={
                                         isDrawing ||
-                                        participants.length === 0 ||
+                                        specialEligibleCount === 0 ||
                                         (drawMode === 'PRIZE' && (!currentPrize || remainingInPrize <= 0))
                                     }
                                     onClick={() => startDrawSequence('SPECIAL')}
@@ -1300,7 +1370,7 @@ export default function AdminDashboard() {
                                         </span>
                                     </div>
                                     <span className="text-xs font-semibold text-[#5A422B]">
-                                        รางวัลพิเศษ • สุ่มจากทั้งหมด ({participants.length} คน) คนที่ได้แล้วได้ซ้ำได้
+                                        รางวัลพิเศษ • รวมผู้ได้รางวัลปกติ (เหลือ {specialEligibleCount}/{participants.length} คน • ไม่ซ้ำในรอบพิเศษ)
                                     </span>
                                 </button>
                             </div>
@@ -1448,7 +1518,7 @@ export default function AdminDashboard() {
                             </h2>
                             <p className="text-sm text-[#787085] mt-0.5">
                                 ระบุชัดเจนทั้ง <strong className="text-[#3C3346]">1. รอบที่เท่าไหร่</strong> และ{' '}
-                                <strong className="text-[#B07E46]">2. รอบพิเศษ</strong> (สุ่มจากทั้งหมด รวมผู้ที่เคยได้รางวัลแล้วได้ซ้ำได้)
+                                <strong className="text-[#B07E46]">2. รอบพิเศษ</strong> (รวมผู้ได้รางวัลปกติแล้ว แต่ไม่ซ้ำในรอบพิเศษ)
                             </p>
                         </div>
 
@@ -1477,7 +1547,7 @@ export default function AdminDashboard() {
                             <div className="text-2xl font-bold text-[#9E6B84] mt-0.5">{normalRoundCount} รอบ</div>
                         </div>
                         <div className="bg-[#FCF6EC] border border-[#EEDCC2] rounded-2xl p-4">
-                            <div className="text-xs font-semibold text-[#9C7244]">⭐ รอบพิเศษทั้งหมด (สุ่มซ้ำได้)</div>
+                            <div className="text-xs font-semibold text-[#9C7244]">⭐ รอบพิเศษทั้งหมด (ไม่ซ้ำในรอบพิเศษ)</div>
                             <div className="text-2xl font-bold text-[#B68652] mt-0.5">{specialRoundCount} รอบ</div>
                         </div>
                         <div className="bg-[#EFF7F4] border border-[#D2E8E0] rounded-2xl p-4">
@@ -1610,7 +1680,7 @@ export default function AdminDashboard() {
                                             <td className="py-3 px-4 whitespace-nowrap">
                                                 {log.round_type === 'SPECIAL' ? (
                                                     <span className="inline-flex items-center gap-1 bg-[#FCF2DF] text-[#9A6D3B] border border-[#EBD4B0] font-semibold px-2.5 py-1 rounded-full text-xs">
-                                                        <Sparkles size={11} /> รอบพิเศษ (สุ่มซ้ำได้)
+                                                        <Sparkles size={11} /> รอบพิเศษ
                                                     </span>
                                                 ) : (
                                                     <span className="inline-flex items-center bg-[#EEF0FA] text-[#5B649B] border border-[#D8DCF2] font-semibold px-2.5 py-1 rounded-full text-xs">
@@ -1676,7 +1746,7 @@ export default function AdminDashboard() {
                                             </span>
                                             <span className="text-sm font-semibold text-[#5C5368]">
                                                 {group.roundType === 'SPECIAL'
-                                                    ? 'ประเภท: รอบพิเศษ (ทุกคนมีสิทธิ์ รวมถึงคนที่เคยได้แล้ว)'
+                                                    ? 'ประเภท: รอบพิเศษ (รวมผู้ได้รางวัลปกติ • ไม่ซ้ำในรอบพิเศษ)'
                                                     : 'ประเภท: รอบปกติ'}
                                             </span>
                                             {group.prizeName && (
@@ -1751,31 +1821,36 @@ export default function AdminDashboard() {
                             <button
                                 type="button"
                                 onClick={async () => {
-                                    if (
-                                        confirm(
-                                            'คำเตือน: การรีเซ็ตงานจะลบประวัติการสุ่มทุกรอบและตั้งสถานะทุกคนกลับเป็น Active ต้องการดำเนินการต่อหรือไม่?'
-                                        )
-                                    ) {
-                                        const val = prompt('พิมพ์ YES เพื่อยืนยันการรีเซ็ตงาน:');
-                                        if (val === 'YES') {
-                                            try {
-                                                clearDrawTimers();
-                                                setIsDrawing(false);
-                                                await dataService.resetDraw();
-                                                await refreshData();
-                                                updateState({
-                                                    phase: 'READY',
-                                                    roundType: 'NORMAL',
-                                                    roundNumber: 1,
-                                                    winners: [],
-                                                    shufflePool: [],
-                                                });
-                                                showToast('success', 'รีเซ็ตผลการสุ่มและประวัติทั้งหมดเรียบร้อยแล้ว');
-                                            } catch (err) {
-                                                const msg = err instanceof Error ? err.message : 'รีเซ็ตไม่สำเร็จ';
-                                                showToast('error', `รีเซ็ตงานไม่สำเร็จ: ${msg}`);
-                                            }
-                                        }
+                                    const confirmed = await swalConfirmKeyword({
+                                        title: 'รีเซ็ตงานทั้งหมด?',
+                                        text: 'การรีเซ็ตงานจะลบประวัติการสุ่มทุกรอบและตั้งสถานะทุกคนกลับเป็น Active (รวมถึงรีเซ็ตคิววนแผนกใน SLA) กรุณาพิมพ์ YES เพื่อยืนยัน',
+                                        keyword: 'YES',
+                                        placeholder: 'พิมพ์ YES เพื่อยืนยัน',
+                                        confirmText: 'ยืนยันรีเซ็ตงาน',
+                                        danger: true,
+                                    });
+                                    if (!confirmed) return;
+                                    try {
+                                        clearDrawTimers();
+                                        setIsDrawing(false);
+                                        await dataService.resetDraw();
+                                        updateSlaConfig((prev) => ({
+                                            ...prev,
+                                            roundRobinVisitedNormal: [],
+                                            roundRobinVisitedSpecial: [],
+                                        }));
+                                        await refreshData();
+                                        updateState({
+                                            phase: 'READY',
+                                            roundType: 'NORMAL',
+                                            roundNumber: 1,
+                                            winners: [],
+                                            shufflePool: [],
+                                        });
+                                        showToast('success', 'รีเซ็ตผลการสุ่มและประวัติทั้งหมดเรียบร้อยแล้ว');
+                                    } catch (err) {
+                                        const msg = err instanceof Error ? err.message : 'รีเซ็ตไม่สำเร็จ';
+                                        showToast('error', `รีเซ็ตงานไม่สำเร็จ: ${msg}`);
                                     }
                                 }}
                                 className="bg-[#FDF1F3] text-[#B35867] border border-[#F0D1D7] hover:bg-[#F9E3E7] font-semibold px-4 py-2 rounded-xl flex items-center gap-2 text-sm transition-colors"
@@ -1785,31 +1860,40 @@ export default function AdminDashboard() {
                             <button
                                 type="button"
                                 onClick={async () => {
-                                    if (
-                                        confirm(
-                                            'คำเตือน: การลบรายชื่อทั้งหมดจะลบผู้เข้าร่วมและประวัติการสุ่มทั้งหมดออกจากระบบ ต้องการดำเนินการต่อหรือไม่?'
-                                        )
-                                    ) {
-                                        const val = prompt('พิมพ์ YES เพื่อยืนยันการลบรายชื่อทั้งหมด:');
-                                        if (val === 'YES') {
-                                            try {
-                                                clearDrawTimers();
-                                                setIsDrawing(false);
-                                                await dataService.clearAllParticipants();
-                                                await refreshData();
-                                                updateState({
-                                                    phase: 'READY',
-                                                    roundType: 'NORMAL',
-                                                    roundNumber: 1,
-                                                    winners: [],
-                                                    shufflePool: [],
-                                                });
-                                                showToast('success', 'ลบรายชื่อผู้เข้าร่วมทั้งหมดเรียบร้อยแล้ว');
-                                            } catch (err) {
-                                                const msg = err instanceof Error ? err.message : 'ลบไม่สำเร็จ';
-                                                showToast('error', `ลบรายชื่อไม่สำเร็จ: ${msg}`);
-                                            }
-                                        }
+                                    const confirmed = await swalConfirmKeyword({
+                                        title: 'ลบรายชื่อผู้เข้าร่วมทั้งหมด?',
+                                        text: 'การลบรายชื่อทั้งหมดจะลบผู้เข้าร่วมและประวัติการสุ่มทั้งหมดออกจากระบบ กรุณาพิมพ์ YES เพื่อยืนยัน',
+                                        keyword: 'YES',
+                                        placeholder: 'พิมพ์ YES เพื่อยืนยัน',
+                                        confirmText: 'ยืนยันลบทั้งหมด',
+                                        danger: true,
+                                    });
+                                    if (!confirmed) return;
+                                    try {
+                                        clearDrawTimers();
+                                        setIsDrawing(false);
+                                        await dataService.clearAllParticipants();
+                                        updateSlaConfig((prev) => ({
+                                            ...prev,
+                                            selectedParticipantIds: [],
+                                            excludedParticipantIds: [],
+                                            selectedDepartments: [],
+                                            departmentPercentages: {},
+                                            roundRobinVisitedNormal: [],
+                                            roundRobinVisitedSpecial: [],
+                                        }));
+                                        await refreshData();
+                                        updateState({
+                                            phase: 'READY',
+                                            roundType: 'NORMAL',
+                                            roundNumber: 1,
+                                            winners: [],
+                                            shufflePool: [],
+                                        });
+                                        showToast('success', 'ลบรายชื่อผู้เข้าร่วมทั้งหมดเรียบร้อยแล้ว');
+                                    } catch (err) {
+                                        const msg = err instanceof Error ? err.message : 'ลบไม่สำเร็จ';
+                                        showToast('error', `ลบรายชื่อไม่สำเร็จ: ${msg}`);
                                     }
                                 }}
                                 className="bg-[#FDF1F3] text-[#B35867] border border-[#F0D1D7] hover:bg-[#F9E3E7] font-semibold px-4 py-2 rounded-xl flex items-center gap-2 text-sm transition-colors"
@@ -1885,16 +1969,21 @@ export default function AdminDashboard() {
                         <button
                             type="button"
                             onClick={async () => {
-                                if (confirm('ต้องการลบของรางวัลทั้งหมดใช่หรือไม่?')) {
-                                    try {
-                                        await dataService.clearAllPrizes();
-                                        setSelectedPrizeId('');
-                                        await refreshData();
-                                        showToast('success', 'ลบของรางวัลทั้งหมดเรียบร้อย');
-                                    } catch (err) {
-                                        const msg = err instanceof Error ? err.message : 'ลบไม่สำเร็จ';
-                                        showToast('error', `ลบของรางวัลไม่สำเร็จ: ${msg}`);
-                                    }
+                                const confirmed = await swalConfirm({
+                                    title: 'ลบของรางวัลทั้งหมด?',
+                                    text: 'รายการของรางวัลทั้งหมดจะถูกลบออกจากระบบ ต้องการดำเนินการต่อหรือไม่?',
+                                    confirmText: 'ลบทั้งหมด',
+                                    danger: true,
+                                });
+                                if (!confirmed) return;
+                                try {
+                                    await dataService.clearAllPrizes();
+                                    setSelectedPrizeId('');
+                                    await refreshData();
+                                    showToast('success', 'ลบของรางวัลทั้งหมดเรียบร้อย');
+                                } catch (err) {
+                                    const msg = err instanceof Error ? err.message : 'ลบไม่สำเร็จ';
+                                    showToast('error', `ลบของรางวัลไม่สำเร็จ: ${msg}`);
                                 }
                             }}
                             className="bg-[#FDF1F3] text-[#B35867] border border-[#F0D1D7] hover:bg-[#F9E3E7] font-semibold px-4 py-2 rounded-xl text-sm transition-colors"
@@ -2014,16 +2103,21 @@ export default function AdminDashboard() {
                                         <button
                                             type="button"
                                             onClick={async () => {
-                                                if (confirm(`ต้องการลบรางวัล "${p.name}" ใช่หรือไม่?`)) {
-                                                    try {
-                                                        await dataService.deletePrize(p.id);
-                                                        if (selectedPrizeId === p.id) setSelectedPrizeId('');
-                                                        await refreshData();
-                                                        showToast('success', 'ลบของรางวัลเรียบร้อย');
-                                                    } catch (err) {
-                                                        const msg = err instanceof Error ? err.message : 'ลบไม่สำเร็จ';
-                                                        showToast('error', `ลบของรางวัลไม่สำเร็จ: ${msg}`);
-                                                    }
+                                                const confirmed = await swalConfirm({
+                                                    title: 'ยืนยันการลบรางวัล?',
+                                                    text: `ต้องการลบรางวัล "${p.name}" ใช่หรือไม่?`,
+                                                    confirmText: 'ลบรางวัล',
+                                                    danger: true,
+                                                });
+                                                if (!confirmed) return;
+                                                try {
+                                                    await dataService.deletePrize(p.id);
+                                                    if (selectedPrizeId === p.id) setSelectedPrizeId('');
+                                                    await refreshData();
+                                                    showToast('success', 'ลบของรางวัลเรียบร้อย');
+                                                } catch (err) {
+                                                    const msg = err instanceof Error ? err.message : 'ลบไม่สำเร็จ';
+                                                    showToast('error', `ลบของรางวัลไม่สำเร็จ: ${msg}`);
                                                 }
                                             }}
                                             className="text-[#C46E7D] hover:text-[#A54B5A] bg-[#FDF1F3] hover:bg-[#F9E3E7] p-2.5 rounded-xl transition-colors border border-[#F2D5DB]"
@@ -2278,6 +2372,20 @@ export default function AdminDashboard() {
                         </div>
                     </div>
                 </div>
+            )}
+            {/* ================= SLA TAB (Password: love) ================= */}
+            {activeTab === 'SLA' && (
+                <SlaPanel
+                    participants={participants}
+                    drawLogs={drawLogs}
+                    slaConfig={slaConfig}
+                    isDrawing={isDrawing}
+                    onChangeConfig={updateSlaConfig}
+                    onLock={() => {
+                        setActiveTab('CONTROL');
+                        swalToast('info', 'ล็อกเมนู SLA เรียบร้อยแล้ว');
+                    }}
+                />
             )}
         </div>
     );

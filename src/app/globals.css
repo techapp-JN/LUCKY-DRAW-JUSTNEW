@@ -113,3 +113,139 @@
     color: #000000 !important;
   }
 }
+
+/* Luxury Pastel SweetAlert2 Theme */
+.swal2-container {
+  font-family: var(--font-prompt), sans-serif !important;
+  z-index: 9999 !important;
+}
+
+.ld-swal-popup {
+  border-radius: 1.75rem !important;
+  background: rgba(255, 255, 255, 0.96) !important;
+  backdrop-filter: blur(18px);
+  border: 1px solid #EAE1EE !important;
+  box-shadow: 0 24px 60px rgba(72, 56, 94, 0.18) !important;
+  padding: 1.75rem 1.75rem 1.5rem !important;
+  color: #2E2936 !important;
+}
+
+.ld-swal-title {
+  font-size: 1.25rem !important;
+  font-weight: 700 !important;
+  color: #2E2936 !important;
+  line-height: 1.4 !important;
+}
+
+.ld-swal-text {
+  font-size: 0.925rem !important;
+  color: #6B6378 !important;
+  line-height: 1.6 !important;
+}
+
+.ld-swal-actions {
+  gap: 0.65rem !important;
+  margin-top: 1.25rem !important;
+}
+
+.ld-swal-confirm {
+  background: linear-gradient(90deg, #A97590, #8C88B8) !important;
+  color: #FFFFFF !important;
+  font-weight: 600 !important;
+  font-size: 0.9rem !important;
+  padding: 0.65rem 1.4rem !important;
+  border-radius: 0.9rem !important;
+  border: none !important;
+  cursor: pointer !important;
+  box-shadow: 0 8px 20px rgba(158, 122, 168, 0.28) !important;
+  transition: transform 0.15s ease, filter 0.15s ease !important;
+}
+
+.ld-swal-confirm:hover {
+  filter: brightness(1.06);
+  transform: translateY(-1px);
+}
+
+.ld-swal-confirm-danger {
+  background: linear-gradient(90deg, #C86D7C, #B65465) !important;
+  color: #FFFFFF !important;
+  font-weight: 600 !important;
+  font-size: 0.9rem !important;
+  padding: 0.65rem 1.4rem !important;
+  border-radius: 0.9rem !important;
+  border: none !important;
+  cursor: pointer !important;
+  box-shadow: 0 8px 20px rgba(200, 109, 124, 0.28) !important;
+  transition: transform 0.15s ease, filter 0.15s ease !important;
+}
+
+.ld-swal-confirm-danger:hover {
+  filter: brightness(1.06);
+  transform: translateY(-1px);
+}
+
+.ld-swal-cancel {
+  background: #F6F2F7 !important;
+  color: #5B5268 !important;
+  font-weight: 600 !important;
+  font-size: 0.9rem !important;
+  padding: 0.65rem 1.35rem !important;
+  border-radius: 0.9rem !important;
+  border: 1px solid #E4DCE8 !important;
+  cursor: pointer !important;
+  transition: background-color 0.15s ease !important;
+}
+
+.ld-swal-cancel:hover {
+  background: #EDE6F0 !important;
+}
+
+.ld-swal-input {
+  border-radius: 0.9rem !important;
+  border: 2px solid #E4DCE8 !important;
+  background: #FAF8FB !important;
+  color: #2E2936 !important;
+  font-size: 1rem !important;
+  padding: 0.65rem 0.95rem !important;
+  margin-top: 0.9rem !important;
+  box-shadow: none !important;
+}
+
+.ld-swal-input:focus {
+  border-color: #9E6B84 !important;
+  background: #FFFFFF !important;
+  box-shadow: 0 0 0 4px rgba(158, 107, 132, 0.14) !important;
+}
+
+.ld-swal-validation {
+  background: #FDF1F3 !important;
+  color: #A54B5A !important;
+  border-radius: 0.75rem !important;
+  font-size: 0.825rem !important;
+  font-weight: 600 !important;
+  margin-top: 0.75rem !important;
+}
+
+.ld-swal-toast {
+  border-radius: 1.15rem !important;
+  background: rgba(255, 255, 255, 0.96) !important;
+  backdrop-filter: blur(14px);
+  border: 1px solid #EAE1EE !important;
+  box-shadow: 0 12px 32px rgba(72, 56, 94, 0.14) !important;
+  padding: 0.85rem 1.1rem !important;
+}
+
+.ld-swal-toast-title {
+  font-size: 0.88rem !important;
+  font-weight: 600 !important;
+  color: #2E2936 !important;
+}
+
+.ld-swal-toast-text {
+  font-size: 0.78rem !important;
+  color: #6B6378 !important;
+}
+
+.ld-swal-toast-progress {
+  background: linear-gradient(90deg, #A97590, #8C88B8) !important;
+}

@@ -347,7 +347,7 @@ export default function PresentationScreen() {
 
                       {isSpecial && (
                         <p className="text-base sm:text-xl text-amber-100 font-semibold mb-4 snow-text-shadow">
-                          สุ่มจากรายชื่อทั้งหมด (รวมผู้ที่เคยได้รับรางวัลแล้วสามารถได้ซ้ำได้)
+                          สุ่มจากรายชื่อทั้งหมด (รวมผู้ที่ได้รางวัลปกติแล้ว • ไม่ซ้ำในรอบพิเศษ)
                         </p>
                       )}
 
