@@ -61,7 +61,7 @@ type RoundSummaryGroup = {
     logs: DrawLog[];
 };
 
-const QUICK_COUNTS = [1, 3, 5, 10, 15, 20];
+const QUICK_COUNTS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20];
 
 function pickRandomUnique<T>(pool: T[], count: number): T[] {
     const copy = [...pool];
@@ -1152,14 +1152,14 @@ export default function AdminDashboard() {
                                                 <span className="text-lg font-semibold text-[#5C5368]">คน</span>
                                             </div>
 
-                                            <div className="flex flex-wrap gap-2 flex-1">
+                                            <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-4 xl:grid-cols-6 gap-2 flex-1">
                                                 {QUICK_COUNTS.map((preset) => (
                                                     <button
                                                         key={preset}
                                                         type="button"
                                                         disabled={isDrawing}
                                                         onClick={() => handleCountAmountChange(preset)}
-                                                        className={`px-3.5 py-2 rounded-xl text-sm font-semibold border transition-all disabled:opacity-50 ${
+                                                        className={`px-2.5 py-2 rounded-xl text-sm font-semibold border transition-all whitespace-nowrap disabled:opacity-50 ${
                                                             countModeAmount === preset
                                                                 ? 'bg-[#9E6B84] text-white border-[#9E6B84] shadow-xs'
                                                                 : 'bg-white/90 text-[#5C5368] border-[#E5DCE8] hover:border-[#C5A0B3] hover:bg-[#FCF7FA]'
