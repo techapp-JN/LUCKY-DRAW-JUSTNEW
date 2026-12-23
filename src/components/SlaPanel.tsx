@@ -385,7 +385,7 @@ export function SlaPanel({
         if (isDrawing) return;
         const ok = await swalConfirm({
             title: 'รีเซ็ต % แผนกเป็นค่าเริ่มต้น?',
-            text: 'ระบบจะคำนวณ % ใหม่ตามสัดส่วนจำนวนคนในแต่ละแผนก (แผนกคนมากได้ % มาก แผนกคนน้อยได้ % น้อย พร้อมเฉลี่ยสมดุลรวม 100%)',
+            text: 'ระบบจะคำนวณ % ใหม่ตรงตามสัดส่วนฐานรายชื่อเต็มของแต่ละแผนก (จำนวนคนเต็มในแผนก ÷ จำนวนคนเต็มทั้งหมด × 100 รวม 100%)',
             icon: 'question',
             confirmText: 'รีเซ็ตเป็นค่าเริ่มต้น',
         });
@@ -395,7 +395,7 @@ export function SlaPanel({
             ...prev,
             departmentPercentages: defaults,
         }));
-        swalToast('success', 'รีเซ็ต % ของทุกแผนกกลับเป็นค่าเริ่มต้นเรียบร้อยแล้ว');
+        swalToast('success', 'รีเซ็ต % ของทุกแผนกตามฐานรายชื่อเต็มเรียบร้อยแล้ว');
     };
 
     const handleEqualizePercentages = () => {
@@ -1047,7 +1047,7 @@ export function SlaPanel({
                                 จัดการแผนก ({departmentGroups.length} แผนก • {participants.length} คน)
                             </h3>
                             <p className="text-xs text-[#7D758A] mt-0.5">
-                                ปรับ % โอกาสได้รางวัลของแต่ละแผนก (ค่าเริ่มต้นคำนวณตามจำนวนคนมาก-น้อยพร้อมเฉลี่ยสมดุล) และเลือกแผนกเฉพาะเจาะจงได้ทันที
+                                ปรับ % ของทั้งแผนกโดยคิดจากฐานรายชื่อเต็ม (คนเต็มในแผนก ÷ คนเต็มทั้งหมด × 100 คงที่ไม่เปลี่ยนตามคนที่เหลือในแผนก) และเลือกแผนกเฉพาะเจาะจงได้ทันที
                             </p>
                         </div>
 
@@ -1075,7 +1075,7 @@ export function SlaPanel({
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-white hover:bg-[#F7F1F8] text-[#5B5268] border border-[#E2D9E7] transition-colors disabled:opacity-50"
                         >
                             <RotateCcw size={13} />
-                            <span>รีเซ็ตค่าเริ่มต้น (ตามจำนวนคน + เฉลี่ย)</span>
+                            <span>รีเซ็ตค่าเริ่มต้น (ตามฐานรายชื่อเต็ม)</span>
                         </button>
 
                         <button
@@ -1315,8 +1315,8 @@ export function SlaPanel({
                                                     className="w-full accent-[#9E6B84] cursor-pointer disabled:opacity-50"
                                                 />
                                                 <div className="flex justify-between text-[10px] text-[#8E859B] -mt-0.5">
-                                                    <span>พื้นฐาน {group.defaultPercentage.toFixed(1)}%</span>
-                                                    <span>สัดส่วนจริง {effectivePct.toFixed(1)}%</span>
+                                                    <span>ฐานเต็ม {group.defaultPercentage.toFixed(1)}%</span>
+                                                    <span>สิทธิ์สุ่มจริง {effectivePct.toFixed(1)}%</span>
                                                 </div>
                                             </div>
                                             <div className="flex items-center gap-1 shrink-0">

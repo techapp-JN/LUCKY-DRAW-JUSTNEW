@@ -50,7 +50,8 @@ export const SLA_MODE_INFO: Record<
     DEPT_PERCENTAGE: {
         label: 'เลือกตาม % ที่กำหนด',
         shortLabel: 'ตาม % แผนก',
-        description: 'สุ่มตามสัดส่วน % ของแต่ละแผนก พร้อมเก็บสถิติและเฉลี่ยให้ใกล้เคียง % เป้าหมาย',
+        description:
+            'สุ่มตาม % จากฐานรายชื่อเต็มของทั้งแผนก (รวมทุกแผนก 100% คงที่ไม่เปลี่ยนตามคนที่เหลือในแผนก) พร้อมเฉลี่ยสถิติให้ตรงเป้า',
     },
     SPECIFIC_DEPT: {
         label: 'เลือกเฉพาะเจาะจงแผนก',
@@ -82,10 +83,58 @@ export function pickRandomUnique<T>(pool: T[], count: number): T[] {
 }
 
 /**
- * Default percentage per department:
- * Larger departments get higher %, smaller departments get lower %,
- * blended smoothly with equal-share averaging (75% headcount proportion + 25% equal share)
- * so every department has a fair averaged chance and totals exactly 100.0%.
+ * Largest-remainder (Hamilton) rounding to 0.1% precision so values always sum to exactly 100.0%
+ * while every department stays within ±0.1% of its exact ratio.
+ */
+function roundSharesTo100(
+    entries: Array<{ key: string; weight: number; tieBreakCount?: number }>
+): Record<string, number> {
+    if (entries.length === 0) return {};
+    const totalWeight = entries.reduce((acc, e) => acc + Math.max(0, e.weight), 0);
+    if (totalWeight <= 0) {
+        return computeEqualDepartmentPercentages(entries.map((e) => e.key));
+    }
+
+    const TOTAL_TENTHS = 1000; // 100.0% in 0.1% units
+    const computed = entries.map((e) => {
+        const exactTenths = (Math.max(0, e.weight) / totalWeight) * TOTAL_TENTHS;
+        const floorTenths = Math.floor(exactTenths);
+        return {
+            key: e.key,
+            floorTenths,
+            remainder: exactTenths - floorTenths,
+            tieBreakCount: e.tieBreakCount ?? e.weight,
+        };
+    });
+
+    let remainingTenths =
+        TOTAL_TENTHS - computed.reduce((acc, item) => acc + item.floorTenths, 0);
+
+    const byRemainder = [...computed].sort((a, b) => {
+        if (Math.abs(b.remainder - a.remainder) > 1e-9) return b.remainder - a.remainder;
+        if (b.tieBreakCount !== a.tieBreakCount) return b.tieBreakCount - a.tieBreakCount;
+        return a.key.localeCompare(b.key, 'th');
+    });
+
+    const bonusSet = new Set<string>();
+    for (let i = 0; i < byRemainder.length && remainingTenths > 0; i++) {
+        bonusSet.add(byRemainder[i].key);
+        remainingTenths -= 1;
+    }
+
+    const result: Record<string, number> = {};
+    for (const item of computed) {
+        const tenths = item.floorTenths + (bonusSet.has(item.key) ? 1 : 0);
+        result[item.key] = tenths / 10;
+    }
+    return result;
+}
+
+/**
+ * Default percentage per department calculated strictly from the FULL participant roster:
+ *   defaultPct(dept) = (fullHeadcount(dept) / fullTotalParticipants) * 100
+ * Larger departments get proportionally higher %, smaller departments get proportionally lower %,
+ * rounded via Largest-Remainder method to sum to exactly 100.0%.
  */
 export function computeDefaultDepartmentPercentages(
     participants: Participant[]
@@ -98,56 +147,23 @@ export function computeDefaultDepartmentPercentages(
         counts.set(dept, (counts.get(dept) || 0) + 1);
     }
 
-    const entries = Array.from(counts.entries()).sort((a, b) => {
-        if (b[1] !== a[1]) return b[1] - a[1];
-        return a[0].localeCompare(b[0], 'th');
-    });
+    const entries = Array.from(counts.entries())
+        .sort((a, b) => {
+            if (b[1] !== a[1]) return b[1] - a[1];
+            return a[0].localeCompare(b[0], 'th');
+        })
+        .map(([dept, count]) => ({
+            key: dept,
+            weight: count,
+            tieBreakCount: count,
+        }));
 
-    const totalPeople = participants.length;
-    const deptCount = entries.length;
-
-    if (deptCount === 1) {
-        return { [entries[0][0]]: 100 };
-    }
-
-    const result: Record<string, number> = {};
-    let roundedSum = 0;
-
-    for (const [dept, count] of entries) {
-        const headcountShare = count / totalPeople;
-        const equalShare = 1 / deptCount;
-        const blendedPct = (0.75 * headcountShare + 0.25 * equalShare) * 100;
-        const rounded = Math.round(blendedPct * 10) / 10;
-        result[dept] = rounded;
-        roundedSum = Math.round((roundedSum + rounded) * 10) / 10;
-    }
-
-    // Absorb rounding residual on the largest department so sum is always exactly 100.0%
-    const diff = Math.round((100 - roundedSum) * 10) / 10;
-    if (diff !== 0 && entries.length > 0) {
-        const largestDept = entries[0][0];
-        result[largestDept] = Math.max(0, Math.round((result[largestDept] + diff) * 10) / 10);
-    }
-
-    return result;
+    return roundSharesTo100(entries);
 }
 
 export function computeEqualDepartmentPercentages(departments: string[]): Record<string, number> {
     if (departments.length === 0) return {};
-    const base = Math.round((100 / departments.length) * 10) / 10;
-    const result: Record<string, number> = {};
-    let sum = 0;
-
-    for (const dept of departments) {
-        result[dept] = base;
-        sum = Math.round((sum + base) * 10) / 10;
-    }
-
-    const diff = Math.round((100 - sum) * 10) / 10;
-    if (diff !== 0) {
-        result[departments[0]] = Math.max(0, Math.round((result[departments[0]] + diff) * 10) / 10);
-    }
-    return result;
+    return roundSharesTo100(departments.map((dept) => ({ key: dept, weight: 1 })));
 }
 
 export function normalizeDepartmentPercentages(
@@ -155,32 +171,11 @@ export function normalizeDepartmentPercentages(
     departments: string[]
 ): Record<string, number> {
     if (departments.length === 0) return {};
-    const rawTotal = departments.reduce((acc, d) => acc + Math.max(0, Number(current[d]) || 0), 0);
-    if (rawTotal <= 0) {
-        return computeEqualDepartmentPercentages(departments);
-    }
-
-    const result: Record<string, number> = {};
-    let roundedSum = 0;
-    let largestDept = departments[0];
-    let largestVal = -1;
-
-    for (const dept of departments) {
-        const val = Math.max(0, Number(current[dept]) || 0);
-        const scaled = Math.round(((val / rawTotal) * 100) * 10) / 10;
-        result[dept] = scaled;
-        roundedSum = Math.round((roundedSum + scaled) * 10) / 10;
-        if (scaled > largestVal) {
-            largestVal = scaled;
-            largestDept = dept;
-        }
-    }
-
-    const diff = Math.round((100 - roundedSum) * 10) / 10;
-    if (diff !== 0) {
-        result[largestDept] = Math.max(0, Math.round((result[largestDept] + diff) * 10) / 10);
-    }
-    return result;
+    const entries = departments.map((dept) => ({
+        key: dept,
+        weight: Math.max(0, Number(current[dept]) || 0),
+    }));
+    return roundSharesTo100(entries);
 }
 
 export function loadSlaConfig(): SlaConfig {
@@ -577,7 +572,15 @@ export function selectWinnersWithSla(params: SelectWinnersParams): SelectWinners
         };
     }
 
-    // 5. DEPT_PERCENTAGE (เลือกตาม % ที่กำหนด + เก็บสถิติแล้วเฉลี่ยให้ใกล้เคียง % เป้าหมาย)
+    // 5. DEPT_PERCENTAGE (เลือกตาม % ที่กำหนดจากฐานรายชื่อเต็มของทั้งแผนก + เก็บสถิติเฉลี่ยแบบไม่บิดเบือน %)
+    // Key invariants:
+    // - Each department's configured % represents the WHOLE department's fixed share of all prizes
+    //   (based on the full roster, NEVER scaled down by how many members remain in that department).
+    // - Zero-sum cumulative residual balancing:
+    //     residual(d) = availWonSoFar * targetShare(d) - actualWins(d)
+    //   On Pick 1 (availWonSoFar = 0), residual(d) === 0 for every department, so Pick 1 probability
+    //   equals the exact configured % (e.g. 1% is literally 1.00%, never distorted).
+    //   Over multiple picks/rounds, lagging departments smoothly catch up and leading ones ease off.
     const defaultPcts = computeDefaultDepartmentPercentages(allParticipants);
     const getDeptWeight = (dept: string): number => {
         const configured = slaConfig.departmentPercentages[dept];
@@ -586,11 +589,6 @@ export function selectWinnersWithSla(params: SelectWinnersParams): SelectWinners
         }
         return Math.max(0, defaultPcts[dept] ?? 0);
     };
-
-    let totalWonSoFar = 0;
-    for (const count of wonByDept.values()) {
-        totalWonSoFar += count;
-    }
 
     const winners: Participant[] = [];
     let exhaustedPositiveDepts = false;
@@ -611,21 +609,26 @@ export function selectWinnersWithSla(params: SelectWinnersParams): SelectWinners
         }
 
         const sumWeight = availPositiveDepts.reduce((acc, d) => acc + getDeptWeight(d), 0);
-        const projectedTotal = totalWonSoFar + 1;
+        // Count cumulative wins strictly among currently-available positive departments
+        // so exhausted departments never skew remaining departments' expected counts
+        const availWonSoFar = availPositiveDepts.reduce(
+            (acc, d) => acc + (wonByDept.get(d) || 0),
+            0
+        );
 
+        const BALANCE_STRENGTH = 0.6;
         const weightedEntries = availPositiveDepts.map((dept) => {
             const targetShare = getDeptWeight(dept) / sumWeight;
-            const expectedWins = projectedTotal * targetShare;
+            const expectedSoFar = availWonSoFar * targetShare;
             const actualWins = wonByDept.get(dept) || 0;
-            const deficit = expectedWins - actualWins;
+            const residual = expectedSoFar - actualWins;
 
-            // Deficit-aware balancing keeps cumulative distribution closely aligned to configured %
-            // while remaining genuinely stochastic across rounds
-            const rawEffective =
-                deficit >= 0
-                    ? targetShare * (1 + 2.5 * deficit)
-                    : targetShare / (1 + 2.5 * -deficit);
-            const effectiveWeight = Math.max(rawEffective, targetShare * 0.05);
+            // Additive zero-sum residual keeps exact configured % unbiased at start
+            // and tightly converges cumulative wins to the exact configured % across rounds
+            const effectiveWeight = Math.max(
+                targetShare + BALANCE_STRENGTH * residual,
+                targetShare * 0.05
+            );
 
             return { item: dept, weight: effectiveWeight };
         });
@@ -637,7 +640,6 @@ export function selectWinnersWithSla(params: SelectWinnersParams): SelectWinners
 
         winners.push(picked);
         wonByDept.set(chosenDept, (wonByDept.get(chosenDept) || 0) + 1);
-        totalWonSoFar += 1;
     }
 
     return {
