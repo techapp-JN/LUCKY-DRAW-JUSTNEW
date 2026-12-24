@@ -8,6 +8,8 @@ import {
     CheckCircle2,
     ChevronDown,
     ChevronUp,
+    Cloud,
+    CloudOff,
     Lock,
     Percent,
     RefreshCw,
@@ -35,13 +37,20 @@ import {
     type SlaMode,
 } from '@/lib/slaEngine';
 import { swalConfirm, swalToast } from '@/lib/sweetAlert';
+import type { SlaSyncStatus } from '@/lib/useSlaConfig';
 
 type SlaPanelProps = {
     participants: Participant[];
     drawLogs: DrawLog[];
     slaConfig: SlaConfig;
+    slaSyncStatus: SlaSyncStatus;
+    slaLastSyncedAt: string | null;
     isDrawing: boolean;
-    onChangeConfig: (updater: (prev: SlaConfig) => SlaConfig) => void;
+    onChangeConfig: (
+        updater: (prev: SlaConfig) => SlaConfig,
+        options?: { immediate?: boolean }
+    ) => void;
+    onForcePull: () => Promise<void>;
     onLock: () => void;
 };
 
@@ -57,10 +66,14 @@ export function SlaPanel({
     participants,
     drawLogs,
     slaConfig,
+    slaSyncStatus,
+    slaLastSyncedAt,
     isDrawing,
     onChangeConfig,
+    onForcePull,
     onLock,
 }: SlaPanelProps) {
+    const [isRefreshingSync, setIsRefreshingSync] = useState(false);
     // Channel 1 (ช่องที่ 1: เลือกคนให้ได้รางวัล / เลือกคนไม่มีสิทธิ์ได้รางวัล)
     const [personSubTab, setPersonSubTab] = useState<'INCLUDE' | 'EXCLUDE'>('INCLUDE');
     const [personSearch, setPersonSearch] = useState('');
@@ -365,20 +378,23 @@ export function SlaPanel({
         swalToast('info', 'ล้างรายชื่อที่เลือกในช่องที่ 1 เรียบร้อยแล้ว');
     };
 
-    const handleDeptPctChange = (dept: string, rawVal: number) => {
+    const handleDeptPctChange = (dept: string, rawVal: number, immediate = true) => {
         if (isDrawing) return;
         const clamped = Math.max(0, Math.min(100, Math.round((rawVal || 0) * 10) / 10));
-        onChangeConfig((prev) => {
-            const base: Record<string, number> = {};
-            for (const g of departmentGroups) {
-                base[g.department] = getDeptPct(g.department, g.defaultPercentage);
-            }
-            base[dept] = clamped;
-            return {
-                ...prev,
-                departmentPercentages: base,
-            };
-        });
+        onChangeConfig(
+            (prev) => {
+                const base: Record<string, number> = {};
+                for (const g of departmentGroups) {
+                    base[g.department] = getDeptPct(g.department, g.defaultPercentage);
+                }
+                base[dept] = clamped;
+                return {
+                    ...prev,
+                    departmentPercentages: base,
+                };
+            },
+            { immediate }
+        );
     };
 
     const handleResetDefaultPercentages = async () => {
@@ -521,6 +537,55 @@ export function SlaPanel({
                                         <span>ตัดสิทธิ์: {excludedPeopleList.length} คน</span>
                                     </button>
                                 )}
+                                <button
+                                    type="button"
+                                    disabled={isRefreshingSync}
+                                    onClick={async () => {
+                                        setIsRefreshingSync(true);
+                                        try {
+                                            await onForcePull();
+                                            swalToast('success', 'ดึงค่า SLA ล่าสุดจากเซิร์ฟเวอร์แล้ว');
+                                        } finally {
+                                            setIsRefreshingSync(false);
+                                        }
+                                    }}
+                                    title={
+                                        slaLastSyncedAt
+                                            ? `ซิงค์ล่าสุด: ${new Date(slaLastSyncedAt).toLocaleTimeString('th-TH')} (คลิกเพื่อดึงค่าล่าสุด)`
+                                            : 'คลิกเพื่อซิงค์ค่าล่าสุดจากเซิร์ฟเวอร์'
+                                    }
+                                    className={`inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1 rounded-full border transition-colors ${
+                                        slaSyncStatus === 'synced'
+                                            ? 'bg-[#ECF6F2] text-[#356959] border-[#CDE6DD] hover:bg-[#DFF0EA]'
+                                            : slaSyncStatus === 'syncing'
+                                            ? 'bg-[#FCF4E8] text-[#9A6A32] border-[#EED7B4]'
+                                            : slaSyncStatus === 'error'
+                                            ? 'bg-[#FDF1F3] text-[#A54B5A] border-[#F0D1D7]'
+                                            : 'bg-[#F4F2F8] text-[#6B6378] border-[#E4DCE8]'
+                                    }`}
+                                >
+                                    {slaSyncStatus === 'offline' || slaSyncStatus === 'error' ? (
+                                        <CloudOff size={12} />
+                                    ) : (
+                                        <Cloud
+                                            size={12}
+                                            className={
+                                                slaSyncStatus === 'syncing' || isRefreshingSync
+                                                    ? 'animate-pulse'
+                                                    : ''
+                                            }
+                                        />
+                                    )}
+                                    <span>
+                                        {isRefreshingSync || slaSyncStatus === 'syncing'
+                                            ? 'กำลังซิงค์ทุกเครื่อง...'
+                                            : slaSyncStatus === 'synced'
+                                            ? 'ซิงค์ทุกเครื่องแล้ว ✓'
+                                            : slaSyncStatus === 'error'
+                                            ? 'ซิงค์มีปัญหา (แตะลองใหม่)'
+                                            : 'โหมดในเครื่อง'}
+                                    </span>
+                                </button>
                             </div>
                             <p className="text-xs sm:text-sm text-[#787085] mt-1">
                                 เลือกรูปแบบการสุ่ม กำหนดผู้มีสิทธิ์/ไม่มีสิทธิ์รับรางวัล หรือปรับ % โอกาสของแต่ละแผนกได้ทันที
@@ -1309,7 +1374,8 @@ export function SlaPanel({
                                                     onChange={(e) =>
                                                         handleDeptPctChange(
                                                             group.department,
-                                                            parseFloat(e.target.value)
+                                                            parseFloat(e.target.value),
+                                                            false
                                                         )
                                                     }
                                                     className="w-full accent-[#9E6B84] cursor-pointer disabled:opacity-50"

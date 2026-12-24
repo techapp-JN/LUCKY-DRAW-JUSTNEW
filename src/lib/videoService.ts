@@ -1,3 +1,4 @@
+import { upload as uploadToVercelBlob } from '@vercel/blob/client';
 import { supabase, isSupabaseConfigured } from './supabase';
 
 export const DEFAULT_VIDEO_URL = '/HNY.mp4';
@@ -9,14 +10,58 @@ const IDB_VERSION = 1;
 const IDB_STORE = 'videos';
 const IDB_PREFIX = 'idb://';
 
+export const SUPABASE_STORAGE_SETUP_SQL = `-- รัน SQL นี้ 1 ครั้งใน Supabase Dashboard > SQL Editor เพื่อเปิดใช้อัปโหลด VDO ขึ้น Server และซิงค์ SLA ข้ามเครื่อง
+CREATE TABLE IF NOT EXISTS app_settings (
+  key TEXT PRIMARY KEY,
+  value JSONB NOT NULL,
+  version BIGINT NOT NULL DEFAULT 1,
+  updated_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
+);
+
+INSERT INTO storage.buckets (id, name, public)
+VALUES ('backgrounds', 'backgrounds', true)
+ON CONFLICT (id) DO UPDATE SET public = true;
+
+DROP POLICY IF EXISTS "Public read backgrounds" ON storage.objects;
+CREATE POLICY "Public read backgrounds"
+ON storage.objects FOR SELECT
+USING (bucket_id = 'backgrounds');
+
+DROP POLICY IF EXISTS "Allow upload backgrounds" ON storage.objects;
+CREATE POLICY "Allow upload backgrounds"
+ON storage.objects FOR INSERT
+WITH CHECK (bucket_id = 'backgrounds');
+
+DROP POLICY IF EXISTS "Allow update backgrounds" ON storage.objects;
+CREATE POLICY "Allow update backgrounds"
+ON storage.objects FOR UPDATE
+USING (bucket_id = 'backgrounds')
+WITH CHECK (bucket_id = 'backgrounds');
+
+DROP POLICY IF EXISTS "Allow delete backgrounds" ON storage.objects;
+CREATE POLICY "Allow delete backgrounds"
+ON storage.objects FOR DELETE
+USING (bucket_id = 'backgrounds');`;
+
 export type StoredVideoItem = {
     id: string;
     name: string;
     url: string;
     size: number;
-    source: 'cloud' | 'local';
+    source: 'server' | 'cloud' | 'local';
+    provider?: 'vercel-blob' | 'supabase' | 'local-fs' | 'indexeddb';
     storagePath?: string;
     createdAt: string;
+    fallbackReason?: string;
+};
+
+export type VideoStorageCapabilities = {
+    hasVercelBlob: boolean;
+    hasSupabaseBucket: boolean;
+    canLocalFsUpload: boolean;
+    isVercelServerless: boolean;
+    serverReady: boolean;
+    supabaseError: string | null;
 };
 
 type IndexedDbVideoRecord = {
@@ -26,6 +71,21 @@ type IndexedDbVideoRecord = {
     type: string;
     blob: Blob;
     createdAt: string;
+};
+
+type ServerVideosApiResponse = {
+    hasVercelBlob: boolean;
+    canLocalFsUpload: boolean;
+    isVercelServerless: boolean;
+    videos: Array<{
+        id: string;
+        name: string;
+        url: string;
+        size: number;
+        source: 'server' | 'cloud';
+        storagePath: string;
+        createdAt: string;
+    }>;
 };
 
 function generateVideoId(): string {
@@ -132,6 +192,17 @@ async function deleteLocalVideoRecord(id: string): Promise<void> {
     });
 }
 
+async function fetchServerVideosApi(): Promise<ServerVideosApiResponse | null> {
+    if (typeof window === 'undefined') return null;
+    try {
+        const res = await fetch('/api/videos', { cache: 'no-store' });
+        if (!res.ok) return null;
+        return (await res.json()) as ServerVideosApiResponse;
+    } catch {
+        return null;
+    }
+}
+
 export function formatFileSize(bytes: number): string {
     if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
     const units = ['B', 'KB', 'MB', 'GB'];
@@ -145,10 +216,64 @@ export function formatFileSize(bytes: number): string {
 }
 
 export const videoService = {
+    getCapabilities: async (): Promise<VideoStorageCapabilities> => {
+        const serverMeta = await fetchServerVideosApi();
+        const hasVercelBlob = Boolean(serverMeta?.hasVercelBlob);
+        const canLocalFsUpload = Boolean(serverMeta?.canLocalFsUpload);
+        const isVercelServerless = Boolean(serverMeta?.isVercelServerless);
+
+        let hasSupabaseBucket = false;
+        let supabaseError: string | null = null;
+
+        if (isSupabaseConfigured) {
+            try {
+                const { error } = await supabase.storage
+                    .from(STORAGE_BUCKET)
+                    .list('', { limit: 1 });
+                if (!error) {
+                    hasSupabaseBucket = true;
+                } else {
+                    supabaseError = error.message;
+                }
+            } catch (err) {
+                supabaseError = err instanceof Error ? err.message : 'ตรวจสอบ Supabase Storage ไม่สำเร็จ';
+            }
+        }
+
+        return {
+            hasVercelBlob,
+            hasSupabaseBucket,
+            canLocalFsUpload,
+            isVercelServerless,
+            serverReady: hasVercelBlob || hasSupabaseBucket || canLocalFsUpload,
+            supabaseError,
+        };
+    },
+
     listVideos: async (): Promise<StoredVideoItem[]> => {
         const items: StoredVideoItem[] = [];
+        const seenUrls = new Set<string>();
 
-        // 1. Cloud videos from Supabase Storage (if configured and bucket exists)
+        // 1. Server API videos (Vercel Blob CDN and/or Local/Self-hosted Server disk)
+        const serverMeta = await fetchServerVideosApi();
+        if (serverMeta && Array.isArray(serverMeta.videos)) {
+            for (const v of serverMeta.videos) {
+                if (seenUrls.has(v.url)) continue;
+                seenUrls.add(v.url);
+                items.push({
+                    id: v.id,
+                    name: v.name,
+                    url: v.url,
+                    size: v.size,
+                    source: v.source,
+                    provider: v.source === 'cloud' ? 'vercel-blob' : 'local-fs',
+                    storagePath: v.storagePath,
+                    createdAt: v.createdAt,
+                });
+            }
+        }
+
+        // 2. Cloud videos from Supabase Storage (`backgrounds` bucket)
         if (isSupabaseConfigured) {
             try {
                 const { data, error } = await supabase.storage
@@ -161,6 +286,8 @@ export const videoService = {
                         const { data: pub } = supabase.storage
                             .from(STORAGE_BUCKET)
                             .getPublicUrl(file.name);
+                        if (seenUrls.has(pub.publicUrl)) continue;
+                        seenUrls.add(pub.publicUrl);
                         const metaSize =
                             file.metadata && typeof file.metadata.size === 'number'
                                 ? file.metadata.size
@@ -171,6 +298,7 @@ export const videoService = {
                             url: pub.publicUrl,
                             size: metaSize,
                             source: 'cloud',
+                            provider: 'supabase',
                             storagePath: file.name,
                             createdAt: file.created_at || new Date().toISOString(),
                         });
@@ -181,7 +309,7 @@ export const videoService = {
             }
         }
 
-        // 2. Local browser IndexedDB videos (works on any machine without size quota issues)
+        // 3. Local browser IndexedDB videos (fallback only)
         const localRecords = await listLocalVideoRecords();
         for (const rec of localRecords) {
             items.push({
@@ -190,6 +318,7 @@ export const videoService = {
                 url: `${IDB_PREFIX}${rec.id}`,
                 size: rec.size,
                 source: 'local',
+                provider: 'indexeddb',
                 createdAt: rec.createdAt,
             });
         }
@@ -207,8 +336,36 @@ export const videoService = {
         }
 
         const createdAt = new Date().toISOString();
+        const serverMeta = await fetchServerVideosApi();
+        let cloudFailureReason: string | undefined;
 
-        // Try Supabase Storage first for cross-device sync
+        // Priority 1: Vercel Blob CDN (client-direct upload, supports up to 500MB, global CDN)
+        if (serverMeta?.hasVercelBlob) {
+            try {
+                const storagePath = `backgrounds/${sanitizeFileName(file.name)}`;
+                const blob = await uploadToVercelBlob(storagePath, file, {
+                    access: 'public',
+                    handleUploadUrl: '/api/videos',
+                    multipart: file.size > 10 * 1024 * 1024,
+                });
+                return {
+                    id: `blob_${blob.pathname}`,
+                    name: file.name,
+                    url: blob.url,
+                    size: file.size,
+                    source: 'cloud',
+                    provider: 'vercel-blob',
+                    storagePath: blob.url,
+                    createdAt,
+                };
+            } catch (err) {
+                cloudFailureReason =
+                    err instanceof Error ? err.message : 'Vercel Blob upload failed';
+                console.warn('Vercel Blob upload failed, trying next server backend:', err);
+            }
+        }
+
+        // Priority 2: Supabase Storage (`backgrounds` public bucket — direct upload, cross-device)
         if (isSupabaseConfigured) {
             try {
                 const storagePath = sanitizeFileName(file.name);
@@ -231,20 +388,60 @@ export const videoService = {
                         url: pub.publicUrl,
                         size: file.size,
                         source: 'cloud',
+                        provider: 'supabase',
                         storagePath,
                         createdAt,
                     };
                 }
-                console.warn(
-                    'Supabase Storage upload unavailable, falling back to IndexedDB:',
-                    error.message
-                );
+                cloudFailureReason = error.message;
+                console.warn('Supabase Storage upload unavailable:', error.message);
             } catch (err) {
-                console.warn('Supabase Storage upload error, falling back to IndexedDB:', err);
+                cloudFailureReason =
+                    err instanceof Error ? err.message : 'Supabase Storage error';
+                console.warn('Supabase Storage upload error:', err);
             }
         }
 
-        // Seamless IndexedDB fallback (supports large 50MB+ videos & multi-tab sync)
+        // Priority 3: Local / Self-hosted Server Disk (`public/uploads/videos/` via `/api/videos`)
+        if (serverMeta?.canLocalFsUpload) {
+            try {
+                const formData = new FormData();
+                formData.append('file', file);
+                const res = await fetch('/api/videos', {
+                    method: 'POST',
+                    body: formData,
+                });
+                const payload = (await res.json()) as {
+                    video?: {
+                        id: string;
+                        name: string;
+                        url: string;
+                        size: number;
+                        storagePath: string;
+                        createdAt: string;
+                    };
+                    error?: string;
+                };
+                if (res.ok && payload.video) {
+                    return {
+                        id: payload.video.id,
+                        name: payload.video.name,
+                        url: payload.video.url,
+                        size: payload.video.size,
+                        source: 'server',
+                        provider: 'local-fs',
+                        storagePath: payload.video.storagePath,
+                        createdAt: payload.video.createdAt,
+                    };
+                }
+                cloudFailureReason = payload.error || cloudFailureReason;
+            } catch (err) {
+                cloudFailureReason =
+                    err instanceof Error ? err.message : cloudFailureReason;
+            }
+        }
+
+        // Priority 4: Last-resort IndexedDB fallback (same browser only — clearly flagged!)
         const id = generateVideoId();
         await saveLocalVideoRecord({
             id,
@@ -261,11 +458,38 @@ export const videoService = {
             url: `${IDB_PREFIX}${id}`,
             size: file.size,
             source: 'local',
+            provider: 'indexeddb',
             createdAt,
+            fallbackReason: cloudFailureReason,
         };
     },
 
     deleteVideo: async (item: StoredVideoItem): Promise<void> => {
+        if (item.provider === 'vercel-blob' || item.id.startsWith('blob_')) {
+            const res = await fetch(
+                `/api/videos?blobUrl=${encodeURIComponent(item.storagePath || item.url)}`,
+                { method: 'DELETE' }
+            );
+            if (!res.ok) {
+                const data = (await res.json().catch(() => ({}))) as { error?: string };
+                throw new Error(data.error || 'ลบวิดีโอบน Vercel Blob ไม่สำเร็จ');
+            }
+            return;
+        }
+
+        if (item.source === 'server' || item.provider === 'local-fs') {
+            const filename = item.storagePath || item.url.split('/').pop() || '';
+            const res = await fetch(
+                `/api/videos?filename=${encodeURIComponent(decodeURIComponent(filename))}`,
+                { method: 'DELETE' }
+            );
+            if (!res.ok) {
+                const data = (await res.json().catch(() => ({}))) as { error?: string };
+                throw new Error(data.error || 'ลบวิดีโอบนเซิร์ฟเวอร์ไม่สำเร็จ');
+            }
+            return;
+        }
+
         if (item.source === 'cloud' && item.storagePath) {
             const { error } = await supabase.storage
                 .from(STORAGE_BUCKET)

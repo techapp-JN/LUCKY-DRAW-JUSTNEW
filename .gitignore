@@ -38,4 +38,7 @@ yarn-error.log*
 
 # typescript
 *.tsbuildinfo
+
+# locally uploaded server videos
+/public/uploads
 next-env.d.ts

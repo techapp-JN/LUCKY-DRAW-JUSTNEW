@@ -178,6 +178,55 @@ export function normalizeDepartmentPercentages(
     return roundSharesTo100(entries);
 }
 
+export function normalizeSlaConfig(raw: unknown): SlaConfig {
+    if (!raw || typeof raw !== 'object') {
+        return { ...DEFAULT_SLA_CONFIG };
+    }
+    const parsed = raw as Partial<SlaConfig>;
+    const validModes: SlaMode[] = [
+        'RANDOM',
+        'ROUND_ROBIN_DEPT',
+        'DEPT_PERCENTAGE',
+        'SPECIFIC_DEPT',
+        'SPECIFIC_PEOPLE',
+    ];
+    const mode: SlaMode =
+        parsed.mode && validModes.includes(parsed.mode) ? parsed.mode : 'RANDOM';
+
+    const cleanPcts: Record<string, number> = {};
+    if (parsed.departmentPercentages && typeof parsed.departmentPercentages === 'object') {
+        for (const [k, v] of Object.entries(parsed.departmentPercentages)) {
+            if (typeof v === 'number' && Number.isFinite(v)) {
+                cleanPcts[k] = Math.max(0, Math.min(100, v));
+            }
+        }
+    }
+
+    return {
+        mode,
+        selectedParticipantIds: Array.isArray(parsed.selectedParticipantIds)
+            ? parsed.selectedParticipantIds.filter((x): x is string => typeof x === 'string')
+            : [],
+        excludedParticipantIds: Array.isArray(parsed.excludedParticipantIds)
+            ? parsed.excludedParticipantIds.filter((x): x is string => typeof x === 'string')
+            : [],
+        fillRemainingRandomly:
+            typeof parsed.fillRemainingRandomly === 'boolean'
+                ? parsed.fillRemainingRandomly
+                : true,
+        departmentPercentages: cleanPcts,
+        selectedDepartments: Array.isArray(parsed.selectedDepartments)
+            ? parsed.selectedDepartments.filter((x): x is string => typeof x === 'string')
+            : [],
+        roundRobinVisitedNormal: Array.isArray(parsed.roundRobinVisitedNormal)
+            ? parsed.roundRobinVisitedNormal.filter((x): x is string => typeof x === 'string')
+            : [],
+        roundRobinVisitedSpecial: Array.isArray(parsed.roundRobinVisitedSpecial)
+            ? parsed.roundRobinVisitedSpecial.filter((x): x is string => typeof x === 'string')
+            : [],
+    };
+}
+
 export function loadSlaConfig(): SlaConfig {
     if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
         return { ...DEFAULT_SLA_CONFIG };
@@ -185,43 +234,17 @@ export function loadSlaConfig(): SlaConfig {
     try {
         const raw = window.localStorage.getItem(SLA_STORAGE_KEY);
         if (!raw) return { ...DEFAULT_SLA_CONFIG };
-        const parsed = JSON.parse(raw) as Partial<SlaConfig>;
-        const validModes: SlaMode[] = [
-            'RANDOM',
-            'ROUND_ROBIN_DEPT',
-            'DEPT_PERCENTAGE',
-            'SPECIFIC_DEPT',
-            'SPECIFIC_PEOPLE',
-        ];
-        const mode: SlaMode =
-            parsed.mode && validModes.includes(parsed.mode) ? parsed.mode : 'RANDOM';
-
-        return {
-            mode,
-            selectedParticipantIds: Array.isArray(parsed.selectedParticipantIds)
-                ? parsed.selectedParticipantIds.filter((x): x is string => typeof x === 'string')
-                : [],
-            excludedParticipantIds: Array.isArray(parsed.excludedParticipantIds)
-                ? parsed.excludedParticipantIds.filter((x): x is string => typeof x === 'string')
-                : [],
-            fillRemainingRandomly:
-                typeof parsed.fillRemainingRandomly === 'boolean'
-                    ? parsed.fillRemainingRandomly
-                    : true,
-            departmentPercentages:
-                parsed.departmentPercentages && typeof parsed.departmentPercentages === 'object'
-                    ? parsed.departmentPercentages
-                    : {},
-            selectedDepartments: Array.isArray(parsed.selectedDepartments)
-                ? parsed.selectedDepartments.filter((x): x is string => typeof x === 'string')
-                : [],
-            roundRobinVisitedNormal: Array.isArray(parsed.roundRobinVisitedNormal)
-                ? parsed.roundRobinVisitedNormal.filter((x): x is string => typeof x === 'string')
-                : [],
-            roundRobinVisitedSpecial: Array.isArray(parsed.roundRobinVisitedSpecial)
-                ? parsed.roundRobinVisitedSpecial.filter((x): x is string => typeof x === 'string')
-                : [],
-        };
+        const parsed = JSON.parse(raw) as unknown;
+        // Support both legacy plain SlaConfig and versioned { config, version } envelope
+        if (
+            parsed &&
+            typeof parsed === 'object' &&
+            'config' in parsed &&
+            typeof (parsed as { config?: unknown }).config === 'object'
+        ) {
+            return normalizeSlaConfig((parsed as { config: unknown }).config);
+        }
+        return normalizeSlaConfig(parsed);
     } catch {
         return { ...DEFAULT_SLA_CONFIG };
     }

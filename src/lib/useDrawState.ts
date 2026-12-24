@@ -5,6 +5,7 @@ import type { RealtimeChannel } from '@supabase/supabase-js';
 import { supabase, isSupabaseConfigured } from './supabase';
 import type { DrawMode, RoundType } from './dataService';
 import { DEFAULT_VIDEO_NAME, DEFAULT_VIDEO_URL } from './videoService';
+import { fetchRemoteActiveVideo, saveRemoteActiveVideo } from './remoteConfigService';
 
 export type WinnerSnapshot = {
     id: string;
@@ -155,6 +156,33 @@ export function useDrawState() {
     useEffect(() => {
         const isMaster = window.location.pathname.includes('/admin');
 
+        // Pull persisted server background video on mount so every device/projector
+        // immediately shows the active uploaded server video just like HNY.mp4!
+        const syncPersistedVideo = () => {
+            if (!isSupabaseConfigured) return;
+            fetchRemoteActiveVideo()
+                .then((remote) => {
+                    if (!remote) return;
+                    const snap = getClientSnapshot();
+                    if (
+                        snap.backgroundVideoUrl !== remote.url ||
+                        snap.backgroundVideoName !== remote.name
+                    ) {
+                        setStoreState(
+                            {
+                                ...snap,
+                                backgroundVideoUrl: remote.url,
+                                backgroundVideoName: remote.name,
+                            },
+                            true
+                        );
+                    }
+                })
+                .catch((err) => console.warn('Failed to load persisted background video:', err));
+        };
+
+        syncPersistedVideo();
+
         // 1. Native Storage Event for same-machine multi-tab sync
         const handleStorage = (e: StorageEvent) => {
             if (e.key === DRAW_STATE_STORAGE_KEY && e.newValue) {
@@ -162,6 +190,22 @@ export function useDrawState() {
             }
         };
         window.addEventListener('storage', handleStorage);
+
+        // Re-sync when mobile browser or projector wakes back up
+        const handleWake = () => {
+            if (document.visibilityState !== 'visible') return;
+            syncPersistedVideo();
+            if (isSupabaseConfigured && channelRef.current && !isMaster) {
+                channelRef.current
+                    .send({
+                        type: 'broadcast',
+                        event: 'request-sync',
+                        payload: {},
+                    })
+                    .catch(console.error);
+            }
+        };
+        document.addEventListener('visibilitychange', handleWake);
 
         // 2. Supabase Realtime Broadcast for cross-device sync
         if (isSupabaseConfigured) {
@@ -201,6 +245,7 @@ export function useDrawState() {
 
         return () => {
             window.removeEventListener('storage', handleStorage);
+            document.removeEventListener('visibilitychange', handleWake);
             if (channelRef.current) {
                 channelRef.current.unsubscribe();
                 channelRef.current = null;
@@ -209,8 +254,17 @@ export function useDrawState() {
     }, []);
 
     const updateState = useCallback((partial: Partial<DrawState>) => {
-        const updated: DrawState = { ...getClientSnapshot(), ...partial };
+        const prev = getClientSnapshot();
+        const updated: DrawState = { ...prev, ...partial };
         setStoreState(updated, true);
+
+        // Persist background video selection to Supabase DB so every device/refresh keeps it
+        if (
+            isSupabaseConfigured &&
+            ('backgroundVideoUrl' in partial || 'backgroundVideoName' in partial)
+        ) {
+            void saveRemoteActiveVideo(updated.backgroundVideoUrl, updated.backgroundVideoName);
+        }
 
         if (isSupabaseConfigured && channelRef.current) {
             channelRef.current

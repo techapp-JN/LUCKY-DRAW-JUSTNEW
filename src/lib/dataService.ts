@@ -1,4 +1,5 @@
 import { supabase, isSupabaseConfigured } from './supabase';
+import { isSystemConfigPrizeRow } from './remoteConfigService';
 
 export type DrawMode = 'COUNT' | 'PRIZE';
 export type RoundType = 'NORMAL' | 'SPECIAL';
@@ -239,12 +240,13 @@ export const dataService = {
             const { data, error } = await supabase
                 .from('prizes')
                 .select('*')
+                .gte('draw_order', 0)
                 .order('draw_order', { ascending: true });
             if (error) {
                 console.error('Supabase getPrizes error:', error);
                 throw new Error(error.message);
             }
-            return (data as Prize[]) || [];
+            return ((data as Prize[]) || []).filter((row) => !isSystemConfigPrizeRow(row));
         }
         return loadMockPrizes().sort((a, b) => a.draw_order - b.draw_order);
     },
@@ -547,7 +549,7 @@ export const dataService = {
             const { error: prizeErr } = await supabase
                 .from('prizes')
                 .update({ drawn_amount: 0, status: 'Ready' })
-                .not('id', 'is', null);
+                .gte('draw_order', 0);
             if (prizeErr) throw new Error(`รีเซ็ตสถานะรางวัลไม่สำเร็จ: ${prizeErr.message}`);
             return;
         }
@@ -653,7 +655,7 @@ export const dataService = {
 
     clearAllPrizes: async (): Promise<void> => {
         if (isSupabaseConfigured) {
-            const { error } = await supabase.from('prizes').delete().not('id', 'is', null);
+            const { error } = await supabase.from('prizes').delete().gte('draw_order', 0);
             if (error) throw new Error(error.message);
             return;
         }

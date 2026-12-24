@@ -27,6 +27,10 @@ import {
     HardDrive,
     Ban,
     ShieldCheck,
+    Server,
+    Copy,
+    RefreshCw,
+    Link2,
 } from 'lucide-react';
 import { useDrawState, type WinnerSnapshot } from '@/lib/useDrawState';
 import {
@@ -42,15 +46,22 @@ import {
     videoService,
     DEFAULT_VIDEO_URL,
     DEFAULT_VIDEO_NAME,
+    SUPABASE_STORAGE_SETUP_SQL,
     formatFileSize,
     type StoredVideoItem,
+    type VideoStorageCapabilities,
 } from '@/lib/videoService';
 import {
     SLA_ACCESS_PASSWORD,
     pickRandomUnique,
     selectWinnersWithSla,
 } from '@/lib/slaEngine';
-import { useSlaConfig } from '@/lib/useSlaConfig';
+import {
+    applyPostSpinSlaUpdate,
+    fetchLatestAuthoritativeSlaConfig,
+    flushPendingSlaWrites,
+    useSlaConfig,
+} from '@/lib/useSlaConfig';
 import {
     swalAlert,
     swalConfirm,
@@ -103,7 +114,13 @@ function formatRoundDisplay(roundType: RoundType, roundNumber: number): string {
 
 export default function AdminDashboard() {
     const { drawState, updateState } = useDrawState();
-    const { slaConfig, updateSlaConfig } = useSlaConfig();
+    const {
+        slaConfig,
+        slaSyncStatus,
+        slaLastSyncedAt,
+        updateSlaConfig,
+        forcePullSlaConfig,
+    } = useSlaConfig();
     const [participants, setParticipants] = useState<Participant[]>([]);
     const [prizes, setPrizes] = useState<Prize[]>([]);
     const [drawLogs, setDrawLogs] = useState<DrawLog[]>([]);
@@ -116,6 +133,7 @@ export default function AdminDashboard() {
     const [prizeDrawAmount, setPrizeDrawAmount] = useState<number>(1);
     const [selectedPrizeId, setSelectedPrizeId] = useState<string>('');
     const [isDrawing, setIsDrawing] = useState<boolean>(false);
+    const [isPreparingDraw, setIsPreparingDraw] = useState<boolean>(false);
 
     // Report filters
     const [reportTypeFilter, setReportTypeFilter] = useState<'ALL' | RoundType>('ALL');
@@ -128,6 +146,8 @@ export default function AdminDashboard() {
 
     // Background video library state
     const [videos, setVideos] = useState<StoredVideoItem[]>([]);
+    const [videoCaps, setVideoCaps] = useState<VideoStorageCapabilities | null>(null);
+    const [customVideoUrlInput, setCustomVideoUrlInput] = useState<string>('');
     const [isUploadingVideo, setIsUploadingVideo] = useState<boolean>(false);
     const [previewVideo, setPreviewVideo] = useState<{
         sourceKey: string | null;
@@ -180,16 +200,18 @@ export default function AdminDashboard() {
 
     const refreshData = useCallback(async () => {
         try {
-            const [p, pr, logs, vids] = await Promise.all([
+            const [p, pr, logs, vids, caps] = await Promise.all([
                 dataService.getParticipants(),
                 dataService.getPrizes(),
                 dataService.getDrawLogs(),
                 videoService.listVideos(),
+                videoService.getCapabilities(),
             ]);
             setParticipants(p);
             setPrizes(pr);
             setDrawLogs(logs);
             setVideos(vids);
+            setVideoCaps(caps);
         } catch (err) {
             const msg = err instanceof Error ? err.message : 'ไม่สามารถโหลดข้อมูลได้';
             showToast('error', `โหลดข้อมูลไม่สำเร็จ: ${msg}`);
@@ -203,13 +225,15 @@ export default function AdminDashboard() {
             dataService.getPrizes(),
             dataService.getDrawLogs(),
             videoService.listVideos(),
+            videoService.getCapabilities(),
         ])
-            .then(([p, pr, logs, vids]) => {
+            .then(([p, pr, logs, vids, caps]) => {
                 if (cancelled) return;
                 setParticipants(p);
                 setPrizes(pr);
                 setDrawLogs(logs);
                 setVideos(vids);
+                setVideoCaps(caps);
             })
             .catch((err) => {
                 if (cancelled) return;
@@ -220,6 +244,33 @@ export default function AdminDashboard() {
             cancelled = true;
         };
     }, [activeTab]);
+
+    // Auto-refresh Admin data across all connected devices whenever any device finishes a round
+    const remoteWinnerSyncKey =
+        drawState.phase === 'WINNER'
+            ? `${drawState.roundType}:${drawState.roundNumber}:${drawState.winners.map((w) => w.id).join(',')}`
+            : '';
+    useEffect(() => {
+        if (!remoteWinnerSyncKey) return;
+        let cancelled = false;
+        Promise.all([
+            dataService.getParticipants(),
+            dataService.getPrizes(),
+            dataService.getDrawLogs(),
+        ])
+            .then(([p, pr, logs]) => {
+                if (cancelled) return;
+                setParticipants(p);
+                setPrizes(pr);
+                setDrawLogs(logs);
+            })
+            .catch(() => {
+                // Silent background sync
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [remoteWinnerSyncKey]);
 
     // Resolve active background video for Admin preview player
     useEffect(() => {
@@ -506,36 +557,117 @@ export default function AdminDashboard() {
         }
     };
 
-    const startDrawSequence = (roundType: RoundType) => {
-        if (isDrawing) return;
+    const startDrawSequence = async (roundType: RoundType) => {
+        if (isDrawing || isPreparingDraw) return;
+
+        // Prevent simultaneous conflicting spins from two devices at the exact same moment
+        if (
+            drawState.phase === 'COUNTDOWN' ||
+            drawState.phase === 'SHUFFLE' ||
+            drawState.phase === 'SUSPENSE'
+        ) {
+            showToast('warning', 'กำลังมีการสุ่มทำงานอยู่บนหน้าจอ กรุณารอให้รอบปัจจุบันเสร็จก่อน');
+            return;
+        }
 
         const targetMode = drawMode;
-        const requestedCount = targetMode === 'COUNT' ? Math.max(1, countModeAmount) : Math.max(1, prizeDrawAmount);
+        const requestedCount =
+            targetMode === 'COUNT' ? Math.max(1, countModeAmount) : Math.max(1, prizeDrawAmount);
+
+        setIsPreparingDraw(true);
+        let freshSla: { config: typeof slaConfig; version: number };
+        let freshParticipants: Participant[];
+        let freshPrizes: Prize[];
+        let freshLogs: DrawLog[];
+
+        try {
+            // AUTHORITATIVE PRE-SPIN FETCH:
+            // Pulls the exact latest SLA config, participants, prizes, and logs directly from server
+            // RIGHT BEFORE spinning — eliminates mobile WebSocket lag & cross-device config conflicts!
+            const [slaRes, pRes, prRes, logsRes] = await Promise.all([
+                fetchLatestAuthoritativeSlaConfig(),
+                dataService.getParticipants(),
+                dataService.getPrizes(),
+                dataService.getDrawLogs(),
+            ]);
+            freshSla = slaRes;
+            freshParticipants = pRes;
+            freshPrizes = prRes;
+            freshLogs = logsRes;
+
+            setParticipants(freshParticipants);
+            setPrizes(freshPrizes);
+            setDrawLogs(freshLogs);
+        } catch (err) {
+            setIsPreparingDraw(false);
+            const msg = err instanceof Error ? err.message : 'ไม่สามารถดึงข้อมูลล่าสุดก่อนสุ่มได้';
+            showToast('error', `เริ่มสุ่มไม่สำเร็จ: ${msg}`);
+            return;
+        }
+
+        // Re-validate prize availability using fresh DB data
+        const freshCurrentPrize =
+            targetMode === 'PRIZE'
+                ? freshPrizes.find((p) => p.id === effectivePrizeId) || null
+                : null;
+        const freshRemainingInPrize = freshCurrentPrize
+            ? Math.max(0, freshCurrentPrize.total_amount - freshCurrentPrize.drawn_amount)
+            : 0;
 
         if (targetMode === 'PRIZE') {
-            if (!currentPrize) {
+            if (!freshCurrentPrize) {
+                setIsPreparingDraw(false);
                 showToast('error', 'กรุณาเลือกของรางวัลก่อนเริ่มสุ่ม');
                 return;
             }
-            if (remainingInPrize <= 0) {
+            if (freshRemainingInPrize <= 0) {
+                setIsPreparingDraw(false);
                 showToast('error', 'ของรางวัลนี้ถูกสุ่มครบจำนวนแล้ว กรุณาเลือกรางวัลอื่นหรือเพิ่มจำนวน');
                 return;
             }
-            if (requestedCount > remainingInPrize) {
-                showToast('error', `รางวัลนี้เหลือเพียง ${remainingInPrize} ชิ้น กรุณาระบุจำนวนไม่เกิน ${remainingInPrize}`);
+            if (requestedCount > freshRemainingInPrize) {
+                setIsPreparingDraw(false);
+                showToast(
+                    'error',
+                    `รางวัลนี้เหลือเพียง ${freshRemainingInPrize} ชิ้น กรุณาระบุจำนวนไม่เกิน ${freshRemainingInPrize}`
+                );
                 return;
             }
         }
 
-        const candidatePool =
-            roundType === 'SPECIAL' ? eligibleSpecialParticipants : activeParticipants;
+        // Compute fresh strict no-duplicate pools from authoritative DB state
+        const freshNormalWinnerIds = new Set<string>();
+        const freshSpecialWinnerIds = new Set<string>();
+        let freshMaxNormal = 0;
+        let freshMaxSpecial = 0;
+        for (const log of freshLogs) {
+            if (log.round_type === 'SPECIAL') {
+                freshSpecialWinnerIds.add(log.participant_id);
+                if (log.round_number > freshMaxSpecial) freshMaxSpecial = log.round_number;
+            } else {
+                freshNormalWinnerIds.add(log.participant_id);
+                if (log.round_number > freshMaxNormal) freshMaxNormal = log.round_number;
+            }
+        }
 
-        if (participants.length === 0) {
+        const freshActiveParticipants = freshParticipants.filter(
+            (p) => p.status === 'Active' && !freshNormalWinnerIds.has(p.id)
+        );
+        const freshEligibleSpecialParticipants = freshParticipants.filter(
+            (p) => !freshSpecialWinnerIds.has(p.id)
+        );
+
+        const candidatePool =
+            roundType === 'SPECIAL' ? freshEligibleSpecialParticipants : freshActiveParticipants;
+
+        if (freshParticipants.length === 0) {
+            setIsPreparingDraw(false);
             showToast('warning', 'ยังไม่มีรายชื่อผู้เข้าร่วมในระบบ กรุณาอัปโหลด CSV ก่อน');
             return;
         }
 
         if (candidatePool.length === 0) {
+            setIsPreparingDraw(false);
             showToast(
                 'warning',
                 roundType === 'SPECIAL'
@@ -546,6 +678,7 @@ export default function AdminDashboard() {
         }
 
         if (requestedCount > candidatePool.length) {
+            setIsPreparingDraw(false);
             showToast(
                 'warning',
                 roundType === 'SPECIAL'
@@ -556,15 +689,16 @@ export default function AdminDashboard() {
         }
 
         const selection = selectWinnersWithSla({
-            allParticipants: participants,
+            allParticipants: freshParticipants,
             eligiblePool: candidatePool,
             requestedCount,
             roundType,
-            slaConfig,
-            drawLogs,
+            slaConfig: freshSla.config,
+            drawLogs: freshLogs,
         });
 
         if (!selection.ok) {
+            setIsPreparingDraw(false);
             showToast('warning', selection.errorMessage);
             return;
         }
@@ -580,16 +714,18 @@ export default function AdminDashboard() {
             (p) => p.name
         );
 
-        const targetRoundNumber = roundType === 'SPECIAL' ? nextSpecialRound : nextNormalRound;
-        const targetPrizeId = targetMode === 'PRIZE' && currentPrize ? currentPrize.id : null;
+        const targetRoundNumber =
+            roundType === 'SPECIAL' ? freshMaxSpecial + 1 : freshMaxNormal + 1;
+        const targetPrizeId = targetMode === 'PRIZE' && freshCurrentPrize ? freshCurrentPrize.id : null;
         const targetPrizeName =
-            targetMode === 'PRIZE' && currentPrize
-                ? currentPrize.name
+            targetMode === 'PRIZE' && freshCurrentPrize
+                ? freshCurrentPrize.name
                 : countModeNote.trim() || null;
         const targetPrizeDescription =
-            targetMode === 'PRIZE' && currentPrize ? currentPrize.description : null;
+            targetMode === 'PRIZE' && freshCurrentPrize ? freshCurrentPrize.description : null;
 
         clearDrawTimers();
+        setIsPreparingDraw(false);
         setIsDrawing(true);
 
         // Automatically unhide Presentation overlay when starting a draw!
@@ -643,18 +779,34 @@ export default function AdminDashboard() {
                             winners: winnerSnapshots,
                         });
 
+                        // Version-guarded post-spin SLA update:
+                        // If Super Admin changed SLA on another device mid-spin, preserve their new settings!
                         if (selection.nextRoundRobinVisited || selection.shouldResetModeToRandom) {
                             const updatedVisited = selection.nextRoundRobinVisited;
                             const resetToRandom = Boolean(selection.shouldResetModeToRandom);
-                            updateSlaConfig((prev) => ({
-                                ...prev,
-                                ...(resetToRandom ? { mode: 'RANDOM' as const } : {}),
-                                ...(updatedVisited
-                                    ? roundType === 'SPECIAL'
-                                        ? { roundRobinVisitedSpecial: updatedVisited }
-                                        : { roundRobinVisitedNormal: updatedVisited }
-                                    : {}),
-                            }));
+                            await applyPostSpinSlaUpdate(
+                                freshSla.version,
+                                (latestConfig, modifiedDuringSpin) => {
+                                    const shouldApplyReset = resetToRandom && !modifiedDuringSpin;
+                                    const shouldApplyVisited =
+                                        Boolean(updatedVisited) &&
+                                        latestConfig.mode === 'ROUND_ROBIN_DEPT';
+
+                                    if (!shouldApplyReset && !shouldApplyVisited) {
+                                        return null;
+                                    }
+
+                                    return {
+                                        ...latestConfig,
+                                        ...(shouldApplyReset ? { mode: 'RANDOM' as const } : {}),
+                                        ...(shouldApplyVisited && updatedVisited
+                                            ? roundType === 'SPECIAL'
+                                                ? { roundRobinVisitedSpecial: updatedVisited }
+                                                : { roundRobinVisitedNormal: updatedVisited }
+                                            : {}),
+                                    };
+                                }
+                            );
                         }
 
                         await refreshData();
@@ -836,17 +988,51 @@ export default function AdminDashboard() {
                 backgroundVideoName: uploaded.name,
             });
             await refreshData();
-            showToast(
-                'success',
-                uploaded.source === 'cloud'
-                    ? `อัปโหลดและเปลี่ยนพื้นหลังเป็น "${uploaded.name}" (Cloud Sync ข้ามอุปกรณ์) เรียบร้อย`
-                    : `อัปโหลดและเปลี่ยนพื้นหลังเป็น "${uploaded.name}" (จัดเก็บในเครื่องนี้) เรียบร้อย`
-            );
+            if (uploaded.source === 'cloud' || uploaded.source === 'server') {
+                showToast(
+                    'success',
+                    uploaded.source === 'cloud'
+                        ? `อัปโหลด "${uploaded.name}" ขึ้น Cloud Server และซิงค์ทุกเครื่องเรียบร้อย`
+                        : `อัปโหลด "${uploaded.name}" ขึ้น Server (/api/videos) เรียบร้อย`
+                );
+            } else {
+                await swalAlert(
+                    'warning',
+                    'บันทึกได้เฉพาะในเครื่องนี้ชั่วคราว',
+                    `ยังไม่สามารถอัปโหลดขึ้น Server ได้ (${uploaded.fallbackReason || 'ยังไม่ได้สร้าง Storage Bucket "backgrounds" ใน Supabase'}) — กรุณากดปุ่ม "คัดลอก SQL เปิดใช้งาน Server Storage" ด้านบนแล้วรันใน Supabase SQL Editor 1 ครั้ง เพื่อให้เล่นข้ามทุกเครื่องเหมือน HNY.mp4`
+                );
+            }
         } catch (err) {
             const msg = err instanceof Error ? err.message : 'อัปโหลดวิดีโอไม่สำเร็จ';
             showToast('error', `อัปโหลด VDO ไม่สำเร็จ: ${msg}`);
         } finally {
             setIsUploadingVideo(false);
+        }
+    };
+
+    const handleApplyCustomVideoUrl = (e: React.FormEvent) => {
+        e.preventDefault();
+        const trimmed = customVideoUrlInput.trim();
+        if (!trimmed) {
+            showToast('warning', 'กรุณากรอก URL ของไฟล์วิดีโอ เช่น https://.../video.mp4 หรือ /HNY.mp4');
+            return;
+        }
+        const valid = /^https?:\/\/.+/i.test(trimmed) || trimmed.startsWith('/');
+        if (!valid) {
+            showToast('error', 'URL วิดีโอต้องขึ้นต้นด้วย https://, http:// หรือ /');
+            return;
+        }
+        const label = decodeURIComponent(trimmed.split('/').pop()?.split('?')[0] || 'Custom Video URL');
+        handleSelectVideo(trimmed, label);
+        setCustomVideoUrlInput('');
+    };
+
+    const handleCopyStorageSql = async () => {
+        try {
+            await navigator.clipboard.writeText(SUPABASE_STORAGE_SETUP_SQL);
+            showToast('success', 'คัดลอก SQL แล้ว — นำไปวางและกด Run ใน Supabase SQL Editor ได้เลย');
+        } catch {
+            await swalAlert('info', 'SQL สำหรับเปิดใช้งาน Server Storage', SUPABASE_STORAGE_SETUP_SQL);
         }
     };
 
@@ -1329,17 +1515,22 @@ export default function AdminDashboard() {
                                     type="button"
                                     disabled={
                                         isDrawing ||
+                                        isPreparingDraw ||
+                                        drawState.phase === 'COUNTDOWN' ||
+                                        drawState.phase === 'SHUFFLE' ||
+                                        drawState.phase === 'SUSPENSE' ||
                                         activeCount === 0 ||
                                         (drawMode === 'PRIZE' && (!currentPrize || remainingInPrize <= 0))
                                     }
-                                    onClick={() => startDrawSequence('NORMAL')}
+                                    onClick={() => void startDrawSequence('NORMAL')}
                                     className="bg-gradient-to-r from-[#B47E98] via-[#9E7AA8] to-[#8789B8] hover:brightness-105 text-white font-bold py-5 px-5 rounded-2xl flex flex-col items-center justify-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed transition-all shadow-[0_10px_28px_rgba(158,122,168,0.28)] hover:shadow-[0_14px_32px_rgba(158,122,168,0.36)] active:scale-[0.99]"
                                 >
                                     <div className="flex items-center gap-2.5 text-lg sm:text-xl">
                                         <Play fill="white" size={20} />
                                         <span>
-                                            สุ่มรอบที่ {nextNormalRound} (
-                                            {drawMode === 'COUNT' ? countModeAmount : prizeDrawAmount} คน)
+                                            {isPreparingDraw
+                                                ? 'กำลังเตรียมสุ่ม...'
+                                                : `สุ่มรอบที่ ${nextNormalRound} (${drawMode === 'COUNT' ? countModeAmount : prizeDrawAmount} คน)`}
                                         </span>
                                     </div>
                                     <span className="text-xs font-medium text-white/90">
@@ -1351,17 +1542,22 @@ export default function AdminDashboard() {
                                     type="button"
                                     disabled={
                                         isDrawing ||
+                                        isPreparingDraw ||
+                                        drawState.phase === 'COUNTDOWN' ||
+                                        drawState.phase === 'SHUFFLE' ||
+                                        drawState.phase === 'SUSPENSE' ||
                                         specialEligibleCount === 0 ||
                                         (drawMode === 'PRIZE' && (!currentPrize || remainingInPrize <= 0))
                                     }
-                                    onClick={() => startDrawSequence('SPECIAL')}
+                                    onClick={() => void startDrawSequence('SPECIAL')}
                                     className="bg-gradient-to-r from-[#E6CCA4] via-[#D8B584] to-[#CCA06C] hover:brightness-105 text-[#38291A] font-bold py-5 px-5 rounded-2xl flex flex-col items-center justify-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed transition-all shadow-[0_10px_28px_rgba(204,160,108,0.28)] hover:shadow-[0_14px_32px_rgba(204,160,108,0.36)] border border-[#EED9B8] active:scale-[0.99]"
                                 >
                                     <div className="flex items-center gap-2 text-lg sm:text-xl">
                                         <Sparkles size={20} />
                                         <span>
-                                            สุ่มรอบพิเศษ #{nextSpecialRound} (
-                                            {drawMode === 'COUNT' ? countModeAmount : prizeDrawAmount} คน)
+                                            {isPreparingDraw
+                                                ? 'กำลังเตรียมสุ่ม...'
+                                                : `สุ่มรอบพิเศษ #${nextSpecialRound} (${drawMode === 'COUNT' ? countModeAmount : prizeDrawAmount} คน)`}
                                         </span>
                                     </div>
                                     <span className="text-xs font-semibold text-[#5A422B]">
@@ -2175,6 +2371,78 @@ export default function AdminDashboard() {
                         </div>
                     </div>
 
+                    {/* Server Video Storage Status Banner */}
+                    {videoCaps && (
+                        <div
+                            className={`rounded-2xl p-4 border flex flex-col md:flex-row md:items-center justify-between gap-3 ${
+                                videoCaps.serverReady
+                                    ? 'bg-[#EEF7F4] border-[#CBE5DC] text-[#326455]'
+                                    : 'bg-[#FCF5EA] border-[#EED7B4] text-[#8A5D28]'
+                            }`}
+                        >
+                            <div className="flex items-start gap-3">
+                                <div
+                                    className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                                        videoCaps.serverReady
+                                            ? 'bg-[#D8EFE7] text-[#356959]'
+                                            : 'bg-[#F6E4C5] text-[#9A6A32]'
+                                    }`}
+                                >
+                                    {videoCaps.hasVercelBlob || videoCaps.hasSupabaseBucket ? (
+                                        <Cloud size={18} />
+                                    ) : (
+                                        <Server size={18} />
+                                    )}
+                                </div>
+                                <div className="text-xs sm:text-sm leading-relaxed">
+                                    {videoCaps.serverReady ? (
+                                        <>
+                                            <div className="font-bold">
+                                                พร้อมอัปโหลด VDO ขึ้น Server:{' '}
+                                                {videoCaps.hasVercelBlob
+                                                    ? 'Vercel Blob CDN (รองรับไฟล์ใหญ่ 500MB+)'
+                                                    : videoCaps.hasSupabaseBucket
+                                                    ? 'Supabase Cloud Storage (ซิงค์ทุกเครื่องอัตโนมัติ)'
+                                                    : 'Local/Self-Hosted Server (/api/videos)'}
+                                            </div>
+                                            <div className="text-xs opacity-85 mt-0.5">
+                                                วิดีโอที่อัปโหลดจะเก็บอยู่บน Server และเล่นได้ทุกเครื่อง/หน้าจอ Presentation เหมือน HNY.mp4 แม้รีเฟรชหน้าเว็บ
+                                            </div>
+                                        </>
+                                    ) : (
+                                        <>
+                                            <div className="font-bold">
+                                                ยังไม่ได้เปิด Storage Bucket บน Server (ตอนนี้จะบันทึกได้เฉพาะเครื่องที่อัปโหลด)
+                                            </div>
+                                            <div className="text-xs opacity-90 mt-0.5">
+                                                วิธีเปิดใช้งาน (ทำครั้งเดียว 10 วินาที): กด <strong>&ldquo;คัดลอก SQL&rdquo;</strong> แล้วนำไปวางกด Run ใน <strong>Supabase Dashboard → SQL Editor</strong> (หรือเปิดใช้ Vercel Blob ในหน้า Storage ของ Vercel)
+                                            </div>
+                                        </>
+                                    )}
+                                </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                {!videoCaps.serverReady && (
+                                    <button
+                                        type="button"
+                                        onClick={() => void handleCopyStorageSql()}
+                                        className="inline-flex items-center gap-1.5 bg-[#D8B584] hover:brightness-105 text-[#38291A] font-semibold px-3.5 py-2 rounded-xl text-xs transition-all"
+                                    >
+                                        <Copy size={13} /> คัดลอก SQL เปิด Server Storage
+                                    </button>
+                                )}
+                                <button
+                                    type="button"
+                                    onClick={() => void refreshData()}
+                                    className="inline-flex items-center gap-1.5 bg-white/90 hover:bg-white text-[#5B5268] border border-[#E2D9E7] font-semibold px-3 py-2 rounded-xl text-xs transition-colors"
+                                >
+                                    <RefreshCw size={13} /> ตรวจสอบสถานะ
+                                </button>
+                            </div>
+                        </div>
+                    )}
+
                     {/* Active Video Preview */}
                     <div className="grid grid-cols-1 lg:grid-cols-5 gap-5 items-stretch">
                         <div className="lg:col-span-3 rounded-2xl overflow-hidden border border-[#E5DCE9] bg-gradient-to-br from-[#231F32] via-[#312D46] to-[#243247] relative aspect-video flex items-center justify-center shadow-inner">
@@ -2211,11 +2479,7 @@ export default function AdminDashboard() {
                             <div className="space-y-3">
                                 <h3 className="font-bold text-[#2E2936] text-base">อัปโหลดหรือเปลี่ยน VDO พื้นหลัง</h3>
                                 <p className="text-xs text-[#7D758A] leading-relaxed">
-                                    เมื่ออัปโหลดเสร็จ ระบบจะเปลี่ยนพื้นหลังบนหน้า Presentation ให้ทันที หากต้องการใช้ข้ามอุปกรณ์บน Vercel แนะนำสร้าง Storage Bucket ชื่อ{' '}
-                                    <code className="bg-white px-1.5 py-0.5 rounded border border-[#E5DCE9] text-[#8E5B75]">
-                                        backgrounds
-                                    </code>{' '}
-                                    ใน Supabase (หากยังไม่ได้ตั้งค่า ระบบจะเก็บลงเครื่องอัตโนมัติและซิงค์ข้ามแท็บได้ทันที)
+                                    อัปโหลดไฟล์วิดีโอขึ้น Server เพื่อเปลี่ยนพื้นหลังทุกหน้าจอเหมือนไฟล์ตั้งต้น <code className="bg-white px-1.5 py-0.5 rounded border border-[#E5DCE9] text-[#8E5B75]">HNY.mp4</code> หรือวางลิงก์วิดีโอโดยตรงก็ได้
                                 </p>
                             </div>
 
@@ -2227,10 +2491,10 @@ export default function AdminDashboard() {
                                 >
                                     <Upload size={22} className="text-[#9E6B84]" />
                                     <span className="text-sm font-bold text-[#4A4256]">
-                                        {isUploadingVideo ? 'กำลังอัปโหลดไฟล์วิดีโอ...' : 'คลิกเพื่อเลือกไฟล์วิดีโอ (.mp4, .webm, .mov)'}
+                                        {isUploadingVideo ? 'กำลังอัปโหลดไฟล์ขึ้น Server...' : 'คลิกเพื่ออัปโหลดไฟล์ VDO ขึ้น Server'}
                                     </span>
                                     <span className="text-[11px] text-[#8E859B]">
-                                        แนะนำขนาด 1920x1080 (Full HD) เพื่อความคมชัดบนโปรเจกเตอร์
+                                        รองรับ .mp4, .webm, .mov (แนะนำ 1920x1080 Full HD)
                                     </span>
                                     <input
                                         type="file"
@@ -2240,6 +2504,28 @@ export default function AdminDashboard() {
                                         onChange={handleVideoUpload}
                                     />
                                 </label>
+
+                                <form onSubmit={handleApplyCustomVideoUrl} className="flex gap-2">
+                                    <div className="relative flex-1">
+                                        <Link2
+                                            size={14}
+                                            className="absolute left-3 top-1/2 -translate-y-1/2 text-[#9B93A7]"
+                                        />
+                                        <input
+                                            type="text"
+                                            value={customVideoUrlInput}
+                                            onChange={(e) => setCustomVideoUrlInput(e.target.value)}
+                                            placeholder="หรือวาง URL วิดีโอ https://.../bg.mp4"
+                                            className="w-full bg-white border border-[#E2D9E7] rounded-xl pl-8 pr-3 py-2 text-xs text-[#2E2936] placeholder:text-[#ABA3B6] focus:outline-none focus:border-[#A8758E]"
+                                        />
+                                    </div>
+                                    <button
+                                        type="submit"
+                                        className="bg-[#EEF0FA] hover:bg-[#E2E5F6] text-[#5B649B] border border-[#D8DCF2] font-semibold px-3 py-2 rounded-xl text-xs shrink-0 transition-colors"
+                                    >
+                                        ใช้ลิงก์นี้
+                                    </button>
+                                </form>
 
                                 <button
                                     type="button"
@@ -2325,11 +2611,15 @@ export default function AdminDashboard() {
                                                 <div className="text-xs text-[#867D92] flex flex-wrap items-center gap-1.5 mt-0.5">
                                                     {item.source === 'cloud' ? (
                                                         <span className="inline-flex items-center gap-1 bg-[#ECF6F2] text-[#3F7362] px-2 py-0.5 rounded-full text-[10px] font-semibold">
-                                                            <Cloud size={10} /> Cloud
+                                                            <Cloud size={10} /> Cloud Server
+                                                        </span>
+                                                    ) : item.source === 'server' ? (
+                                                        <span className="inline-flex items-center gap-1 bg-[#EEF0FA] text-[#5B649B] px-2 py-0.5 rounded-full text-[10px] font-semibold">
+                                                            <Server size={10} /> Server
                                                         </span>
                                                     ) : (
                                                         <span className="inline-flex items-center gap-1 bg-[#FCF2DF] text-[#9A6D3B] px-2 py-0.5 rounded-full text-[10px] font-semibold">
-                                                            <HardDrive size={10} /> ในเครื่องนี้
+                                                            <HardDrive size={10} /> ในเครื่องนี้เท่านั้น
                                                         </span>
                                                     )}
                                                     {item.size > 0 && <span>{formatFileSize(item.size)}</span>}
@@ -2374,9 +2664,13 @@ export default function AdminDashboard() {
                     participants={participants}
                     drawLogs={drawLogs}
                     slaConfig={slaConfig}
-                    isDrawing={isDrawing}
+                    slaSyncStatus={slaSyncStatus}
+                    slaLastSyncedAt={slaLastSyncedAt}
+                    isDrawing={isDrawing || isPreparingDraw}
                     onChangeConfig={updateSlaConfig}
-                    onLock={() => {
+                    onForcePull={forcePullSlaConfig}
+                    onLock={async () => {
+                        await flushPendingSlaWrites();
                         setActiveTab('CONTROL');
                         swalToast('info', 'ล็อกเมนู SLA เรียบร้อยแล้ว');
                     }}
