@@ -1,5 +1,10 @@
 import { upload as uploadToVercelBlob } from '@vercel/blob/client';
 import { supabase, isSupabaseConfigured } from './supabase';
+import {
+    deleteDbVideo,
+    listDbVideos,
+    uploadVideoToSupabaseDb,
+} from './dbVideoStorage';
 
 export const DEFAULT_VIDEO_URL = '/HNY.mp4';
 export const DEFAULT_VIDEO_NAME = 'HNY.mp4 (ค่าเริ่มต้น)';
@@ -9,8 +14,9 @@ const IDB_NAME = 'luckydraw_media_db';
 const IDB_VERSION = 1;
 const IDB_STORE = 'videos';
 const IDB_PREFIX = 'idb://';
+const CLOUD_DB_URL_PREFIX = '/api/videos/cloud/';
 
-export const SUPABASE_STORAGE_SETUP_SQL = `-- รัน SQL นี้ 1 ครั้งใน Supabase Dashboard > SQL Editor เพื่อเปิดใช้อัปโหลด VDO ขึ้น Server และซิงค์ SLA ข้ามเครื่อง
+export const SUPABASE_STORAGE_SETUP_SQL = `-- (ตัวเลือกเสริมสำหรับไฟล์ > 50MB) รันใน Supabase Dashboard > SQL Editor เพื่อเปิดใช้ Storage Bucket 'backgrounds'
 CREATE TABLE IF NOT EXISTS app_settings (
   key TEXT PRIMARY KEY,
   value JSONB NOT NULL,
@@ -49,7 +55,7 @@ export type StoredVideoItem = {
     url: string;
     size: number;
     source: 'server' | 'cloud' | 'local';
-    provider?: 'vercel-blob' | 'supabase' | 'local-fs' | 'indexeddb';
+    provider?: 'vercel-blob' | 'supabase' | 'supabase-db' | 'local-fs' | 'indexeddb';
     storagePath?: string;
     createdAt: string;
     fallbackReason?: string;
@@ -58,6 +64,7 @@ export type StoredVideoItem = {
 export type VideoStorageCapabilities = {
     hasVercelBlob: boolean;
     hasSupabaseBucket: boolean;
+    hasSupabaseDbStorage: boolean;
     canLocalFsUpload: boolean;
     isVercelServerless: boolean;
     serverReady: boolean;
@@ -221,6 +228,7 @@ export const videoService = {
         const hasVercelBlob = Boolean(serverMeta?.hasVercelBlob);
         const canLocalFsUpload = Boolean(serverMeta?.canLocalFsUpload);
         const isVercelServerless = Boolean(serverMeta?.isVercelServerless);
+        const hasSupabaseDbStorage = isSupabaseConfigured;
 
         let hasSupabaseBucket = false;
         let supabaseError: string | null = null;
@@ -236,16 +244,19 @@ export const videoService = {
                     supabaseError = error.message;
                 }
             } catch (err) {
-                supabaseError = err instanceof Error ? err.message : 'ตรวจสอบ Supabase Storage ไม่สำเร็จ';
+                supabaseError =
+                    err instanceof Error ? err.message : 'ตรวจสอบ Supabase Storage ไม่สำเร็จ';
             }
         }
 
         return {
             hasVercelBlob,
             hasSupabaseBucket,
+            hasSupabaseDbStorage,
             canLocalFsUpload,
             isVercelServerless,
-            serverReady: hasVercelBlob || hasSupabaseBucket || canLocalFsUpload,
+            serverReady:
+                hasVercelBlob || hasSupabaseBucket || hasSupabaseDbStorage || canLocalFsUpload,
             supabaseError,
         };
     },
@@ -307,9 +318,31 @@ export const videoService = {
             } catch {
                 // Ignore if storage bucket is not configured
             }
+
+            // 3. Zero-setup Cloud Server videos stored chunked in Supabase DB (`/api/videos/cloud/[id]`)
+            try {
+                const dbVideos = await listDbVideos();
+                for (const v of dbVideos) {
+                    const url = `${CLOUD_DB_URL_PREFIX}${encodeURIComponent(v.id)}`;
+                    if (seenUrls.has(url)) continue;
+                    seenUrls.add(url);
+                    items.push({
+                        id: `dbvid_${v.id}`,
+                        name: v.name,
+                        url,
+                        size: v.size,
+                        source: 'cloud',
+                        provider: 'supabase-db',
+                        storagePath: v.id,
+                        createdAt: v.createdAt,
+                    });
+                }
+            } catch {
+                // Ignore DB video list error
+            }
         }
 
-        // 3. Local browser IndexedDB videos (fallback only)
+        // 4. Local browser IndexedDB videos (offline fallback only)
         const localRecords = await listLocalVideoRecords();
         for (const rec of localRecords) {
             items.push({
@@ -328,7 +361,10 @@ export const videoService = {
         );
     },
 
-    uploadVideo: async (file: File): Promise<StoredVideoItem> => {
+    uploadVideo: async (
+        file: File,
+        onProgress?: (percent: number, detail: string) => void
+    ): Promise<StoredVideoItem> => {
         const isVideo =
             file.type.startsWith('video/') || /\.(mp4|webm|mov|m4v|ogg)$/i.test(file.name);
         if (!isVideo) {
@@ -337,17 +373,19 @@ export const videoService = {
 
         const createdAt = new Date().toISOString();
         const serverMeta = await fetchServerVideosApi();
-        let cloudFailureReason: string | undefined;
+        let lastServerError: string | undefined;
 
-        // Priority 1: Vercel Blob CDN (client-direct upload, supports up to 500MB, global CDN)
+        // Priority 1: Vercel Blob CDN (client-direct upload, up to 500MB, global CDN)
         if (serverMeta?.hasVercelBlob) {
             try {
+                onProgress?.(10, 'กำลังอัปโหลดขึ้น Vercel Blob CDN...');
                 const storagePath = `backgrounds/${sanitizeFileName(file.name)}`;
                 const blob = await uploadToVercelBlob(storagePath, file, {
                     access: 'public',
                     handleUploadUrl: '/api/videos',
                     multipart: file.size > 10 * 1024 * 1024,
                 });
+                onProgress?.(100, 'อัปโหลดเสร็จสมบูรณ์!');
                 return {
                     id: `blob_${blob.pathname}`,
                     name: file.name,
@@ -359,15 +397,16 @@ export const videoService = {
                     createdAt,
                 };
             } catch (err) {
-                cloudFailureReason =
+                lastServerError =
                     err instanceof Error ? err.message : 'Vercel Blob upload failed';
-                console.warn('Vercel Blob upload failed, trying next server backend:', err);
+                console.warn('Vercel Blob upload failed, trying next backend:', err);
             }
         }
 
-        // Priority 2: Supabase Storage (`backgrounds` public bucket — direct upload, cross-device)
+        // Priority 2: Supabase Storage (`backgrounds` public bucket — direct upload)
         if (isSupabaseConfigured) {
             try {
+                onProgress?.(10, 'กำลังอัปโหลดขึ้น Supabase Cloud Storage...');
                 const storagePath = sanitizeFileName(file.name);
                 const { error } = await supabase.storage
                     .from(STORAGE_BUCKET)
@@ -381,7 +420,7 @@ export const videoService = {
                     const { data: pub } = supabase.storage
                         .from(STORAGE_BUCKET)
                         .getPublicUrl(storagePath);
-
+                    onProgress?.(100, 'อัปโหลดขึ้น Cloud Storage เสร็จสมบูรณ์!');
                     return {
                         id: `cloud_${storagePath}`,
                         name: file.name,
@@ -393,18 +432,18 @@ export const videoService = {
                         createdAt,
                     };
                 }
-                cloudFailureReason = error.message;
-                console.warn('Supabase Storage upload unavailable:', error.message);
+                lastServerError = error.message;
+                console.warn('Supabase Storage bucket unavailable, using Server DB Storage:', error.message);
             } catch (err) {
-                cloudFailureReason =
+                lastServerError =
                     err instanceof Error ? err.message : 'Supabase Storage error';
-                console.warn('Supabase Storage upload error:', err);
             }
         }
 
         // Priority 3: Local / Self-hosted Server Disk (`public/uploads/videos/` via `/api/videos`)
         if (serverMeta?.canLocalFsUpload) {
             try {
+                onProgress?.(20, 'กำลังบันทึกลง Server Disk...');
                 const formData = new FormData();
                 formData.append('file', file);
                 const res = await fetch('/api/videos', {
@@ -423,6 +462,7 @@ export const videoService = {
                     error?: string;
                 };
                 if (res.ok && payload.video) {
+                    onProgress?.(100, 'บันทึกบน Server เสร็จสมบูรณ์!');
                     return {
                         id: payload.video.id,
                         name: payload.video.name,
@@ -434,14 +474,30 @@ export const videoService = {
                         createdAt: payload.video.createdAt,
                     };
                 }
-                cloudFailureReason = payload.error || cloudFailureReason;
+                lastServerError = payload.error || lastServerError;
             } catch (err) {
-                cloudFailureReason =
-                    err instanceof Error ? err.message : cloudFailureReason;
+                lastServerError =
+                    err instanceof Error ? err.message : lastServerError;
             }
         }
 
-        // Priority 4: Last-resort IndexedDB fallback (same browser only — clearly flagged!)
+        // Priority 4: Zero-setup Cloud Server Storage via chunked Supabase DB (`/api/videos/cloud/[id]`)
+        // Works immediately on Vercel with existing Supabase DB credentials — ZERO manual SQL needed!
+        if (isSupabaseConfigured) {
+            const dbMeta = await uploadVideoToSupabaseDb(file, onProgress);
+            return {
+                id: `dbvid_${dbMeta.id}`,
+                name: dbMeta.name,
+                url: `${CLOUD_DB_URL_PREFIX}${encodeURIComponent(dbMeta.id)}`,
+                size: dbMeta.size,
+                source: 'cloud',
+                provider: 'supabase-db',
+                storagePath: dbMeta.id,
+                createdAt: dbMeta.createdAt,
+            };
+        }
+
+        // Priority 5: Offline-only IndexedDB fallback (when neither server nor Supabase is configured)
         const id = generateVideoId();
         await saveLocalVideoRecord({
             id,
@@ -460,11 +516,23 @@ export const videoService = {
             source: 'local',
             provider: 'indexeddb',
             createdAt,
-            fallbackReason: cloudFailureReason,
+            fallbackReason: lastServerError,
         };
     },
 
     deleteVideo: async (item: StoredVideoItem): Promise<void> => {
+        if (
+            item.provider === 'supabase-db' ||
+            item.id.startsWith('dbvid_') ||
+            item.url.startsWith(CLOUD_DB_URL_PREFIX)
+        ) {
+            const dbId =
+                item.storagePath ||
+                decodeURIComponent(item.url.slice(CLOUD_DB_URL_PREFIX.length));
+            await deleteDbVideo(dbId);
+            return;
+        }
+
         if (item.provider === 'vercel-blob' || item.id.startsWith('blob_')) {
             const res = await fetch(
                 `/api/videos?blobUrl=${encodeURIComponent(item.storagePath || item.url)}`,

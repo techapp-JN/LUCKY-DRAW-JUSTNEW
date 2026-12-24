@@ -149,6 +149,10 @@ export default function AdminDashboard() {
     const [videoCaps, setVideoCaps] = useState<VideoStorageCapabilities | null>(null);
     const [customVideoUrlInput, setCustomVideoUrlInput] = useState<string>('');
     const [isUploadingVideo, setIsUploadingVideo] = useState<boolean>(false);
+    const [uploadProgress, setUploadProgress] = useState<{
+        percent: number;
+        detail: string;
+    } | null>(null);
     const [previewVideo, setPreviewVideo] = useState<{
         sourceKey: string | null;
         playableUrl: string | null;
@@ -981,8 +985,11 @@ export default function AdminDashboard() {
         if (!file) return;
 
         setIsUploadingVideo(true);
+        setUploadProgress({ percent: 1, detail: 'กำลังเริ่มอัปโหลดขึ้น Server...' });
         try {
-            const uploaded = await videoService.uploadVideo(file);
+            const uploaded = await videoService.uploadVideo(file, (percent, detail) => {
+                setUploadProgress({ percent, detail });
+            });
             updateState({
                 backgroundVideoUrl: uploaded.url,
                 backgroundVideoName: uploaded.name,
@@ -992,14 +999,14 @@ export default function AdminDashboard() {
                 showToast(
                     'success',
                     uploaded.source === 'cloud'
-                        ? `อัปโหลด "${uploaded.name}" ขึ้น Cloud Server และซิงค์ทุกเครื่องเรียบร้อย`
+                        ? `อัปโหลด "${uploaded.name}" ขึ้น Cloud Server และเปลี่ยนพื้นหลังทุกเครื่องเรียบร้อย`
                         : `อัปโหลด "${uploaded.name}" ขึ้น Server (/api/videos) เรียบร้อย`
                 );
             } else {
                 await swalAlert(
                     'warning',
                     'บันทึกได้เฉพาะในเครื่องนี้ชั่วคราว',
-                    `ยังไม่สามารถอัปโหลดขึ้น Server ได้ (${uploaded.fallbackReason || 'ยังไม่ได้สร้าง Storage Bucket "backgrounds" ใน Supabase'}) — กรุณากดปุ่ม "คัดลอก SQL เปิดใช้งาน Server Storage" ด้านบนแล้วรันใน Supabase SQL Editor 1 ครั้ง เพื่อให้เล่นข้ามทุกเครื่องเหมือน HNY.mp4`
+                    `ยังไม่สามารถอัปโหลดขึ้น Server ได้ (${uploaded.fallbackReason || 'ยังไม่ได้เชื่อมต่อ Supabase'})`
                 );
             }
         } catch (err) {
@@ -1007,6 +1014,7 @@ export default function AdminDashboard() {
             showToast('error', `อัปโหลด VDO ไม่สำเร็จ: ${msg}`);
         } finally {
             setIsUploadingVideo(false);
+            setUploadProgress(null);
         }
     };
 
@@ -2403,10 +2411,12 @@ export default function AdminDashboard() {
                                                     ? 'Vercel Blob CDN (รองรับไฟล์ใหญ่ 500MB+)'
                                                     : videoCaps.hasSupabaseBucket
                                                     ? 'Supabase Cloud Storage (ซิงค์ทุกเครื่องอัตโนมัติ)'
-                                                    : 'Local/Self-Hosted Server (/api/videos)'}
+                                                    : videoCaps.canLocalFsUpload
+                                                    ? 'Local/Self-Hosted Server (/api/videos)'
+                                                    : 'Cloud Server Storage (Supabase DB • รองรับสูงสุด 50MB)'}
                                             </div>
                                             <div className="text-xs opacity-85 mt-0.5">
-                                                วิดีโอที่อัปโหลดจะเก็บอยู่บน Server และเล่นได้ทุกเครื่อง/หน้าจอ Presentation เหมือน HNY.mp4 แม้รีเฟรชหน้าเว็บ
+                                                วิดีโอที่อัปโหลดจะเก็บอยู่บน Server และสตรีมเล่นได้ทุกเครื่อง/หน้าจอ Presentation เหมือน HNY.mp4 แม้รีเฟรชหน้าเว็บ
                                             </div>
                                         </>
                                     ) : (
@@ -2491,11 +2501,24 @@ export default function AdminDashboard() {
                                 >
                                     <Upload size={22} className="text-[#9E6B84]" />
                                     <span className="text-sm font-bold text-[#4A4256]">
-                                        {isUploadingVideo ? 'กำลังอัปโหลดไฟล์ขึ้น Server...' : 'คลิกเพื่ออัปโหลดไฟล์ VDO ขึ้น Server'}
+                                        {isUploadingVideo
+                                            ? uploadProgress
+                                                ? `${uploadProgress.detail} (${uploadProgress.percent}%)`
+                                                : 'กำลังอัปโหลดไฟล์ขึ้น Server...'
+                                            : 'คลิกเพื่ออัปโหลดไฟล์ VDO ขึ้น Server'}
                                     </span>
-                                    <span className="text-[11px] text-[#8E859B]">
-                                        รองรับ .mp4, .webm, .mov (แนะนำ 1920x1080 Full HD)
-                                    </span>
+                                    {isUploadingVideo && uploadProgress ? (
+                                        <div className="w-full max-w-xs h-2 bg-[#EFE6F2] rounded-full overflow-hidden mt-1">
+                                            <div
+                                                className="h-full bg-gradient-to-r from-[#A97590] to-[#8C88B8] transition-all duration-200"
+                                                style={{ width: `${uploadProgress.percent}%` }}
+                                            />
+                                        </div>
+                                    ) : (
+                                        <span className="text-[11px] text-[#8E859B]">
+                                            รองรับ .mp4, .webm, .mov (แนะนำ 1920x1080 Full HD ไม่เกิน 50MB)
+                                        </span>
+                                    )}
                                     <input
                                         type="file"
                                         accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov"
