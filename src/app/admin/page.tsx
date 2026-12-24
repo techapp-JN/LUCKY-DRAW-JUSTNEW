@@ -31,6 +31,8 @@ import {
     Copy,
     RefreshCw,
     Link2,
+    Lock,
+    Unlock,
 } from 'lucide-react';
 import { useDrawState, type WinnerSnapshot } from '@/lib/useDrawState';
 import {
@@ -134,6 +136,8 @@ export default function AdminDashboard() {
     const [selectedPrizeId, setSelectedPrizeId] = useState<string>('');
     const [isDrawing, setIsDrawing] = useState<boolean>(false);
     const [isPreparingDraw, setIsPreparingDraw] = useState<boolean>(false);
+    const [armedDrawType, setArmedDrawType] = useState<RoundType | null>(null);
+    const [showSpecialDraw, setShowSpecialDraw] = useState<boolean>(false);
 
     // Report filters
     const [reportTypeFilter, setReportTypeFilter] = useState<'ALL' | RoundType>('ALL');
@@ -169,6 +173,27 @@ export default function AdminDashboard() {
         intervalId: null,
         timeoutIds: [],
     });
+    const armTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    const disarmDraw = useCallback(() => {
+        if (armTimeoutRef.current !== null) {
+            clearTimeout(armTimeoutRef.current);
+            armTimeoutRef.current = null;
+        }
+        setArmedDrawType(null);
+    }, []);
+
+    const armDrawButton = useCallback((type: RoundType) => {
+        if (armTimeoutRef.current !== null) {
+            clearTimeout(armTimeoutRef.current);
+        }
+        setArmedDrawType(type);
+        // Auto-relock safety cover after 8 seconds if Step 2 is not pressed
+        armTimeoutRef.current = setTimeout(() => {
+            armTimeoutRef.current = null;
+            setArmedDrawType(null);
+        }, 8000);
+    }, []);
 
     const showToast = useCallback(
         (type: 'success' | 'error' | 'info' | 'warning', message: string) => {
@@ -199,6 +224,9 @@ export default function AdminDashboard() {
     useEffect(() => {
         return () => {
             clearDrawTimers();
+            if (armTimeoutRef.current !== null) {
+                clearTimeout(armTimeoutRef.current);
+            }
         };
     }, [clearDrawTimers]);
 
@@ -467,6 +495,7 @@ export default function AdminDashboard() {
 
     const handleModeSwitch = (mode: DrawMode) => {
         if (isDrawing) return;
+        disarmDraw();
         setDrawMode(mode);
         if (mode === 'COUNT') {
             updateState({
@@ -496,6 +525,7 @@ export default function AdminDashboard() {
     };
 
     const handleCountAmountChange = (nextVal: number) => {
+        disarmDraw();
         const safe = Math.max(1, Math.floor(nextVal) || 1);
         setCountModeAmount(safe);
         if (!isDrawing && drawMode === 'COUNT') {
@@ -513,6 +543,7 @@ export default function AdminDashboard() {
 
     const handlePrizeSelect = (prizeId: string) => {
         if (isDrawing) return;
+        disarmDraw();
         setSelectedPrizeId(prizeId);
         const found = prizes.find((p) => p.id === prizeId) || null;
         const remaining = found ? Math.max(1, found.total_amount - found.drawn_amount) : 1;
@@ -533,6 +564,7 @@ export default function AdminDashboard() {
     };
 
     const handleCancelOrResetScreen = () => {
+        disarmDraw();
         const wasDrawing = isDrawing;
         clearDrawTimers();
         setIsDrawing(false);
@@ -563,6 +595,7 @@ export default function AdminDashboard() {
 
     const startDrawSequence = async (roundType: RoundType) => {
         if (isDrawing || isPreparingDraw) return;
+        disarmDraw();
 
         // Prevent simultaneous conflicting spins from two devices at the exact same moment
         if (
@@ -1517,62 +1550,232 @@ export default function AdminDashboard() {
                                 </div>
                             )}
 
-                            {/* PRIMARY DRAW ACTION BUTTONS: LUXE PASTEL ROSE + CHAMPAGNE GOLD */}
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                <button
-                                    type="button"
-                                    disabled={
-                                        isDrawing ||
-                                        isPreparingDraw ||
-                                        drawState.phase === 'COUNTDOWN' ||
-                                        drawState.phase === 'SHUFFLE' ||
-                                        drawState.phase === 'SUSPENSE' ||
-                                        activeCount === 0 ||
-                                        (drawMode === 'PRIZE' && (!currentPrize || remainingInPrize <= 0))
-                                    }
-                                    onClick={() => void startDrawSequence('NORMAL')}
-                                    className="bg-gradient-to-r from-[#B47E98] via-[#9E7AA8] to-[#8789B8] hover:brightness-105 text-white font-bold py-5 px-5 rounded-2xl flex flex-col items-center justify-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed transition-all shadow-[0_10px_28px_rgba(158,122,168,0.28)] hover:shadow-[0_14px_32px_rgba(158,122,168,0.36)] active:scale-[0.99]"
-                                >
-                                    <div className="flex items-center gap-2.5 text-lg sm:text-xl">
-                                        <Play fill="white" size={20} />
-                                        <span>
-                                            {isPreparingDraw
-                                                ? 'กำลังเตรียมสุ่ม...'
-                                                : `สุ่มรอบที่ ${nextNormalRound} (${drawMode === 'COUNT' ? countModeAmount : prizeDrawAmount} คน)`}
-                                        </span>
-                                    </div>
-                                    <span className="text-xs font-medium text-white/90">
-                                        รอบปกติ • สุ่มเฉพาะผู้ที่ยังไม่เคยได้รางวัล (เหลือ {activeCount} คน)
-                                    </span>
-                                </button>
+                            {/* PRIMARY DRAW ACTION: VIVID RED 2-STEP SAFETY COVER + HIDDEN SPECIAL DRAW */}
+                            {(() => {
+                                const isAnySpinning =
+                                    isDrawing ||
+                                    isPreparingDraw ||
+                                    drawState.phase === 'COUNTDOWN' ||
+                                    drawState.phase === 'SHUFFLE' ||
+                                    drawState.phase === 'SUSPENSE';
+                                const drawQty =
+                                    drawMode === 'COUNT' ? countModeAmount : prizeDrawAmount;
+                                const prizeUnavailable =
+                                    drawMode === 'PRIZE' &&
+                                    (!currentPrize || remainingInPrize <= 0);
+                                const normalDisabled =
+                                    isAnySpinning || activeCount === 0 || prizeUnavailable;
+                                const specialDisabled =
+                                    isAnySpinning || specialEligibleCount === 0 || prizeUnavailable;
+                                const isNormalArmed =
+                                    armedDrawType === 'NORMAL' && !normalDisabled;
+                                const isSpecialArmed =
+                                    armedDrawType === 'SPECIAL' && !specialDisabled;
 
-                                <button
-                                    type="button"
-                                    disabled={
-                                        isDrawing ||
-                                        isPreparingDraw ||
-                                        drawState.phase === 'COUNTDOWN' ||
-                                        drawState.phase === 'SHUFFLE' ||
-                                        drawState.phase === 'SUSPENSE' ||
-                                        specialEligibleCount === 0 ||
-                                        (drawMode === 'PRIZE' && (!currentPrize || remainingInPrize <= 0))
-                                    }
-                                    onClick={() => void startDrawSequence('SPECIAL')}
-                                    className="bg-gradient-to-r from-[#E6CCA4] via-[#D8B584] to-[#CCA06C] hover:brightness-105 text-[#38291A] font-bold py-5 px-5 rounded-2xl flex flex-col items-center justify-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed transition-all shadow-[0_10px_28px_rgba(204,160,108,0.28)] hover:shadow-[0_14px_32px_rgba(204,160,108,0.36)] border border-[#EED9B8] active:scale-[0.99]"
-                                >
-                                    <div className="flex items-center gap-2 text-lg sm:text-xl">
-                                        <Sparkles size={20} />
-                                        <span>
-                                            {isPreparingDraw
-                                                ? 'กำลังเตรียมสุ่ม...'
-                                                : `สุ่มรอบพิเศษ #${nextSpecialRound} (${drawMode === 'COUNT' ? countModeAmount : prizeDrawAmount} คน)`}
-                                        </span>
+                                return (
+                                    <div className="space-y-3.5">
+                                        {/* MAIN RED NORMAL DRAW BUTTON WITH 2-STEP PROTECTIVE COVER */}
+                                        <div
+                                            className={`relative rounded-2xl overflow-hidden transition-all ${
+                                                isNormalArmed
+                                                    ? 'ring-4 ring-red-400/60 shadow-[0_14px_36px_rgba(220,38,38,0.42)]'
+                                                    : 'shadow-[0_10px_28px_rgba(220,38,38,0.28)]'
+                                            }`}
+                                        >
+                                            {/* Step 2: Vivid Red Launch Button (underneath protective cover) */}
+                                            <button
+                                                type="button"
+                                                disabled={normalDisabled || !isNormalArmed}
+                                                onClick={() => void startDrawSequence('NORMAL')}
+                                                className={`w-full bg-gradient-to-r from-[#DC2626] via-[#E11D48] to-[#B91C1C] hover:brightness-110 text-white font-bold py-6 px-6 flex flex-col items-center justify-center gap-1.5 transition-all active:scale-[0.99] ${
+                                                    normalDisabled
+                                                        ? 'opacity-45 cursor-not-allowed'
+                                                        : isNormalArmed
+                                                        ? 'cursor-pointer'
+                                                        : 'pointer-events-none select-none'
+                                                }`}
+                                            >
+                                                {isNormalArmed && (
+                                                    <span className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-white/20 border border-white/40 text-[11px] font-bold tracking-wide animate-pulse">
+                                                        <Unlock size={12} />
+                                                        ขั้นที่ 2/2 • กดยืนยันเริ่มสุ่มทันที
+                                                    </span>
+                                                )}
+                                                <div className="flex items-center gap-2.5 text-xl sm:text-2xl drop-shadow-xs">
+                                                    <Play fill="white" size={22} />
+                                                    <span>
+                                                        {isPreparingDraw
+                                                            ? 'กำลังเตรียมสุ่ม...'
+                                                            : `สุ่มรอบที่ ${nextNormalRound} (${drawQty} คน)`}
+                                                    </span>
+                                                </div>
+                                                <span className="text-xs sm:text-sm font-medium text-white/95">
+                                                    รอบปกติ • สุ่มเฉพาะผู้ที่ยังไม่เคยได้รางวัล (เหลือ {activeCount} คน)
+                                                </span>
+                                            </button>
+
+                                            {/* Step 1: Translucent Safety Guard Cover ("บังไว้กันกดพลาด") */}
+                                            {!isNormalArmed && (
+                                                <button
+                                                    type="button"
+                                                    disabled={normalDisabled}
+                                                    onClick={() => armDrawButton('NORMAL')}
+                                                    className="absolute inset-0 z-10 w-full h-full bg-[#450A0A]/65 hover:bg-[#450A0A]/55 backdrop-blur-[2px] border-2 border-red-300/60 rounded-2xl flex flex-col items-center justify-center gap-1.5 px-5 text-white transition-all disabled:opacity-75 disabled:cursor-not-allowed cursor-pointer"
+                                                    style={{
+                                                        backgroundImage:
+                                                            'repeating-linear-gradient(-45deg, rgba(255,255,255,0.06), rgba(255,255,255,0.06) 10px, rgba(0,0,0,0.08) 10px, rgba(0,0,0,0.08) 20px)',
+                                                    }}
+                                                >
+                                                    <span className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-red-600/95 border border-red-300/70 text-xs sm:text-sm font-bold shadow-sm">
+                                                        <Lock size={14} />
+                                                        <span>
+                                                            {isPreparingDraw
+                                                                ? 'กำลังเตรียมสุ่ม...'
+                                                                : isAnySpinning
+                                                                ? 'กำลังดำเนินการสุ่มอยู่...'
+                                                                : `ขั้นที่ 1/2: แตะเปิดฝาปลดล็อกปุ่มสุ่ม (รอบที่ ${nextNormalRound} • ${drawQty} คน)`}
+                                                        </span>
+                                                    </span>
+                                                    <span className="text-[11px] sm:text-xs font-medium text-red-100/95">
+                                                        {normalDisabled && !isAnySpinning
+                                                            ? activeCount === 0
+                                                                ? 'ไม่มีผู้มีสิทธิ์เหลือสำหรับรอบปกติแล้ว'
+                                                                : 'กรุณาเลือกของรางวัลที่ยังมีคงเหลือก่อน'
+                                                            : `ป้องกันการกดพลาด 2 สเต็ป • เหลือผู้มีสิทธิ์รอบปกติ ${activeCount} คน`}
+                                                    </span>
+                                                </button>
+                                            )}
+
+                                            {/* Quick Re-lock Button while armed */}
+                                            {isNormalArmed && (
+                                                <button
+                                                    type="button"
+                                                    onClick={disarmDraw}
+                                                    className="absolute top-2.5 right-2.5 z-20 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-black/30 hover:bg-black/45 text-white text-[11px] font-semibold border border-white/30 backdrop-blur-xs transition-colors"
+                                                >
+                                                    <Lock size={11} /> ปิดฝาล็อก
+                                                </button>
+                                            )}
+                                        </div>
+
+                                        {/* SPECIAL DRAW ZONE: HIDDEN BEHIND EYE-OFF TOGGLE BY DEFAULT */}
+                                        {!showSpecialDraw ? (
+                                            <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 rounded-2xl bg-[#FAF7F2] border border-dashed border-[#E6D5BC]">
+                                                <div className="flex items-center gap-2 text-xs text-[#8A7355] font-medium">
+                                                    <EyeOff size={15} className="text-[#B68652] shrink-0" />
+                                                    <span>
+                                                        ปุ่มสุ่มรอบพิเศษถูกซ่อนไว้ (กันกดผิด) • เหลือสิทธิ์ {specialEligibleCount}/{participants.length} คน
+                                                    </span>
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setShowSpecialDraw(true)}
+                                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-white hover:bg-[#FCF6EC] text-[#9A6A32] border border-[#E6CFAF] transition-colors"
+                                                >
+                                                    <Eye size={14} /> เปิดแสดงปุ่มสุ่มพิเศษ
+                                                </button>
+                                            </div>
+                                        ) : (
+                                            <div className="rounded-2xl p-3.5 bg-[#FCF8F0] border border-[#EED9B8] space-y-2.5">
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#8A6130]">
+                                                        <Sparkles size={14} className="text-[#C49A6C]" />
+                                                        โซนสุ่มรอบพิเศษ (รอบพิเศษ #{nextSpecialRound})
+                                                    </span>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            setShowSpecialDraw(false);
+                                                            if (armedDrawType === 'SPECIAL') {
+                                                                disarmDraw();
+                                                            }
+                                                        }}
+                                                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-white hover:bg-[#F7EFE2] text-[#7D6445] border border-[#E6D3B5] transition-colors"
+                                                    >
+                                                        <EyeOff size={13} /> ซ่อนปุ่ม (ปิดตา)
+                                                    </button>
+                                                </div>
+
+                                                <div
+                                                    className={`relative rounded-xl overflow-hidden transition-all ${
+                                                        isSpecialArmed
+                                                            ? 'ring-4 ring-amber-400/60 shadow-[0_12px_28px_rgba(204,160,108,0.42)]'
+                                                            : ''
+                                                    }`}
+                                                >
+                                                    {/* Step 2: Special Gold Draw Button */}
+                                                    <button
+                                                        type="button"
+                                                        disabled={specialDisabled || !isSpecialArmed}
+                                                        onClick={() =>
+                                                            void startDrawSequence('SPECIAL')
+                                                        }
+                                                        className={`w-full bg-gradient-to-r from-[#E6CCA4] via-[#D8B584] to-[#CCA06C] hover:brightness-105 text-[#38291A] font-bold py-4 px-5 flex flex-col items-center justify-center gap-1 border border-[#EED9B8] transition-all active:scale-[0.99] ${
+                                                            specialDisabled
+                                                                ? 'opacity-45 cursor-not-allowed'
+                                                                : isSpecialArmed
+                                                                ? 'cursor-pointer'
+                                                                : 'pointer-events-none select-none'
+                                                        }`}
+                                                    >
+                                                        {isSpecialArmed && (
+                                                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#38291A]/15 text-[#38291A] text-[11px] font-bold animate-pulse">
+                                                                <Unlock size={11} />
+                                                                ขั้นที่ 2/2 • กดยืนยันเริ่มสุ่มรอบพิเศษ
+                                                            </span>
+                                                        )}
+                                                        <div className="flex items-center gap-2 text-lg sm:text-xl">
+                                                            <Sparkles size={20} />
+                                                            <span>
+                                                                {isPreparingDraw
+                                                                    ? 'กำลังเตรียมสุ่ม...'
+                                                                    : `สุ่มรอบพิเศษ #${nextSpecialRound} (${drawQty} คน)`}
+                                                            </span>
+                                                        </div>
+                                                        <span className="text-xs font-semibold text-[#5A422B]">
+                                                            รางวัลพิเศษ • รวมผู้ได้รางวัลปกติ (เหลือ {specialEligibleCount}/{participants.length} คน • ไม่ซ้ำในรอบพิเศษ)
+                                                        </span>
+                                                    </button>
+
+                                                    {/* Step 1: Safety Guard Cover over Special Button */}
+                                                    {!isSpecialArmed && (
+                                                        <button
+                                                            type="button"
+                                                            disabled={specialDisabled}
+                                                            onClick={() => armDrawButton('SPECIAL')}
+                                                            className="absolute inset-0 z-10 w-full h-full bg-[#3B2A19]/65 hover:bg-[#3B2A19]/55 backdrop-blur-[2px] border-2 border-amber-300/60 rounded-xl flex flex-col items-center justify-center gap-1 px-4 text-amber-50 transition-all disabled:opacity-75 disabled:cursor-not-allowed cursor-pointer"
+                                                            style={{
+                                                                backgroundImage:
+                                                                    'repeating-linear-gradient(-45deg, rgba(255,255,255,0.06), rgba(255,255,255,0.06) 10px, rgba(0,0,0,0.08) 10px, rgba(0,0,0,0.08) 20px)',
+                                                            }}
+                                                        >
+                                                            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#B68652] border border-amber-200/70 text-xs font-bold text-white shadow-sm">
+                                                                <Lock size={13} />
+                                                                <span>
+                                                                    ขั้นที่ 1/2: แตะปลดล็อกปุ่มสุ่มรอบพิเศษ #{nextSpecialRound} ({drawQty} คน)
+                                                                </span>
+                                                            </span>
+                                                            <span className="text-[11px] text-amber-100/95">
+                                                                เหลือผู้มีสิทธิ์รอบพิเศษ {specialEligibleCount}/{participants.length} คน (ไม่ซ้ำในรอบพิเศษ)
+                                                            </span>
+                                                        </button>
+                                                    )}
+
+                                                    {isSpecialArmed && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={disarmDraw}
+                                                            className="absolute top-2 right-2 z-20 inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#38291A]/20 hover:bg-[#38291A]/35 text-[#38291A] text-[11px] font-semibold transition-colors"
+                                                        >
+                                                            <Lock size={11} /> ปิดฝาล็อก
+                                                        </button>
+                                                    )}
+                                                </div>
+                                            </div>
+                                        )}
                                     </div>
-                                    <span className="text-xs font-semibold text-[#5A422B]">
-                                        รางวัลพิเศษ • รวมผู้ได้รางวัลปกติ (เหลือ {specialEligibleCount}/{participants.length} คน • ไม่ซ้ำในรอบพิเศษ)
-                                    </span>
-                                </button>
-                            </div>
+                                );
+                            })()}
 
                             {/* Cancel / Reset Screen Button */}
                             <div className="flex gap-3 mt-4">
